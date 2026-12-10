@@ -1,229 +1,103 @@
-# huasheng — Huasheng (华盛通) OpenAPI SDK, AI-Native CLI & Agent Skill
+![huasheng banner](assets/hero-banner.png)
 
-Production-ready Python SDK, AI-native CLI (`huasheng` / `hstong`), and installable Agent Skill for **Huasheng (华盛通 / Valuable Capital) OpenAPI**.
+# huasheng — 华盛通 AI 股票查询与交易技能
 
-- **100% Official API Coverage**: Wraps all **54 HTTP endpoints** and **6 active TCP Protobuf push streams** (zero `protoc` required) grounded in [official Huasheng OpenAPI docs](http://quant-open.hstong.com/api-docs/), Official Python SDK v2.3.0, and Official Protobuf v2.2.0. See [`docs/API_COVERAGE.md`](docs/API_COVERAGE.md).
-- **High-Level Trading & Portfolio Services**: Canonical `<CODE>.<MARKET>` symbol normalization (HK, US, US Options, SH, SZ, HK/Global Futures), live-quote portfolio P&L recomputation, pre-trade guardrails (halted, lot-size, price-deviation, buying-power checks), and signed cross-process `--confirm` previews.
-- **Safety-First AI CLI**: Structured `{ok, data, error, meta}` JSON envelope (`--format json`), mandatory **exit-10 confirmation gate** for all live mutations, and **ADR-0003** strict single-attempt execution on order mutations (`AmbiguousOrderError` reconciliation).
-- **100% Offline Testable**: Ships with an in-process HTTP + TCP/Protobuf Mock Gateway test suite that runs completely offline with zero real account credentials.
+让 AI 一句话查港美A股/期权/期货行情、看持仓算盈亏、安全预演并下单；全量封装华盛通官方 OpenAPI（**54 个 HTTP 接口 + 6 类实时推送**），本地网关直连，零密钥托管。
 
 ---
 
-## Architecture
+## 它能做什么
+
+| 你想做的事 | 对 AI 这样说 | 对应 CLI 命令 |
+|---|---|---|
+| **查行情 / 期权** | “帮我看下腾讯、苹果和茅台现价，再查下苹果本周看涨期权” | `huasheng quote 00700.HK AAPL.US 600519.SH` / `huasheng options chain AAPL.US` |
+| **看持仓 / 资产** | “查一下我华盛通账户总资产、可用购买力和实时盈亏” | `huasheng portfolio --market all --base HKD` |
+| **安全下单 / 改撤单** | “按 400 港元先预演买 100 股腾讯，确认后再提交” | `huasheng order buy 00700.HK --qty 100 --price 400 --dry-run` |
+| **算法单 / 期货 / 实时流** | “下一笔美股 TWAP 拆单 / 看恒指主连持仓 / 监听实时成交” | `huasheng algo place` / `huasheng futures positions` / `huasheng stream watch` |
+
+> 支持标准 `<CODE>.<MARKET>` 格式：`00700.HK`（港股）、`AAPL.US`（美股/期权）、`600519.SH` / `000001.SZ`（A 股通）、`HSI2506.HK` / `MNQ2506`（港美期货）。完整 54 个接口清单见 [docs/API_COVERAGE.md](docs/API_COVERAGE.md)。
+
+---
+
+## 3 步跑通
+
+![huasheng 3-step workflow](assets/workflow-guide.png)
+
+### 方式一：交给 AI 一句话自动安装与授权（推荐）
+
+1. **一行装入 Skill**（支持 Antigravity / Claude Code / Gemini CLI / Codex / Cursor 等）：
+   ```bash
+   npx skills add 22-ai-00/huasheng -g -y
+   ```
+2. **直接把下面这句话发给你的 AI**（AI 会自动装好 CLI、运行 `huasheng doctor` 诊断卡点，并一步步引导你完成授权）：
+   > 帮我配置并授权华盛通账号，完成后查一下我的持仓和 `00700.HK` 实时股价。
+
+<details>
+<summary>还没装 Skill？直接把下面这整句复制发给 AI，全自动从零搞定</summary>
 
 ```text
-+-----------------------------------+       +--------------------------------------+
-|  AI Agent / Terminal / Python App |       |   HSOpenAPIGateway (v2.4.1, Local)   |
-|                                   | HTTP  |                                      |
-|  - AI Skill (skills/huasheng/)    |------>|  127.0.0.1:11111 (JSON RPC POST)     |---> Huasheng OpenAPI
-|  - CLI (huasheng / hstong)        |       |                                      |     openapi.hstong.com
-|  - Python SDK (HuashengClient)    |<------|  127.0.0.1:11112 (151B + Protobuf)   |     (RSA-1024 + TLS)
-+-----------------------------------+  TCP  +--------------------------------------+
+请先执行 `npx skills add 22-ai-00/huasheng -g -y` 安装 huasheng 技能，再按技能指引安装 huasheng CLI 并运行 `huasheng --format json doctor`，根据诊断状态一步步引导我完成华盛通账号授权，准备好后查一下我的持仓。
 ```
+
+</details>
 
 ---
 
-## Installation
+### 方式二：手动安装与授权（3 步极简指引）
 
-### One-Line AI Skill Install (`npx skills add`, Recommended)
+> **前置条件**：已开通华盛通账号并通过 [OpenAPI 权限申请](https://passport.hstong.com/login?target=https%253A%252F%252Fquant-open.hstong.com%252Fdeveloper%252Fapply)（见[官方开通指引](http://quant-open.hstong.com/api-docs/introduction/guidelines.html)），本机安装 Python `>= 3.11`。
 
-Install the `huasheng` Agent Skill directly into Claude Code, Antigravity/Gemini, Codex, or other compatible agents:
-
-```bash
-npx skills add 22-ai-00/huasheng -g -y
-```
-
-Then just send your AI Agent one sentence, for example:
-- *"帮我配置并授权华盛通账号，然后查询我的持仓和 00700.HK 行情"*
-- *"Set up my Huasheng account and check AAPL.US quote"*
-
-The skill guides the Agent to install the `huasheng` CLI standalone (via `scripts/install.sh --cli-only`, falling back to GitHub automatically with no manual `git clone` needed), run `huasheng --format json doctor`, and walk you through RSA-1024 PKCS#8 key generation, Gateway config, and terminal `TradeLogin` step by step.
-
-### Requirements
-
-- Python `>= 3.11`
-- [`uv`](https://docs.astral.sh/uv/) (recommended), `pipx`, or `pip`
-- Running local [`HSOpenAPIGateway`](http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html) for live market data and trading
-
-### Local Source Install (CLI + AI Skill Symlinks)
-
-```bash
-git clone https://github.com/22-ai-00/huasheng.git
-cd huasheng
-
-# Install CLI + AI skill symlinks (agents, gemini, claude)
-bash skills/huasheng/scripts/install.sh
-
-# Or preview install actions without modifying the filesystem
-bash skills/huasheng/scripts/install.sh --dry-run
-```
-
-### Development Install
-
-```bash
-uv sync --dev
-uv run huasheng --help
-```
-
----
-
-## Gateway & Authentication Setup
-
-1. **Preflight Diagnosis (`doctor`)**:
+1. **安装 CLI**：
    ```bash
-   huasheng --format json doctor
+   uv tool install git+https://github.com/22-ai-00/huasheng.git
+   # 或使用 pip：pip install --user git+https://github.com/22-ai-00/huasheng.git
    ```
-   Reports exact readiness `stage`: `need_gateway_setup` → `need_gateway_start` → `need_trade_login` → `ready`.
-2. **Huasheng Account, RSA-1024 PKCS#8 Keys & Gateway Config**:
-   - Open a Huasheng account via the Huashengtong App and complete the OpenAPI agreement/questionnaire.
-   - Generate an unencrypted **RSA 1024-bit PKCS#8** keypair (`0600` private key, `0644` public key) and upload the public key to the Huasheng Developer Portal:
-     ```bash
-     huasheng --format json setup keygen
-     ```
-   - Generate `gateway-config.xml` (with `<disableSSLVerify>0</disableSSLVerify>`) and sync CLI `config.toml`:
-     ```bash
-     huasheng --format json setup gateway-config --country-code CHN --trade-source CHN --env prod
-     ```
-   - Copy `gateway-config.xml` to your `HSOpenAPIGateway` directory as `config.xml`, fill `<mobile>` if left as `YOUR_MOBILE_NUMBER`, start `HSOpenAPIGateway` (`127.0.0.1:11111` HTTP, `127.0.0.1:11112` TCP), and complete one-time SMS device binding if prompted.
-3. **Authenticate (`TradeLogin`) & Re-Check**:
-
-```bash
-# Verify Gateway connectivity
-huasheng auth check
-
-# Authenticate interactively or via stdin / HUASHENG_TRADE_PIN (never pass plaintext PIN on argv)
-huasheng auth login
-printf '%s\n' "$HUASHENG_TRADE_PIN" | huasheng auth login --pin-stdin
-
-# Confirm full readiness
-huasheng --format json doctor
-huasheng auth status
-huasheng config show
-```
-
-> **Note**: Huasheng OpenAPI requires an active `TradeLogin` session for **both** trading and real-time market data endpoints.
+2. **一键生成密钥与网关配置，并启动本地网关**：
+   ```bash
+   huasheng setup keygen          # 生成 RSA-1024 PKCS#8 密钥，把输出的公钥贴到华盛开发者后台
+   huasheng setup gateway-config  # 生成 gateway-config.xml 并自动同步 CLI 配置
+   ```
+   从官网下载并运行 [HSOpenAPIGateway](http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html)（支持 macOS / Windows / Linux），导入上述配置并完成首次短信设备绑定。
+3. **本机终端登录并验收**：
+   ```bash
+   huasheng auth login            # 终端隐藏输入 6 位交易密码
+   huasheng doctor                # 返回 ready: true 即可正常使用
+   ```
 
 ---
 
-## Python SDK Quickstart
+## 为什么放心交给 AI 操作
+
+- **下单二次确认门禁**：所有实盘写入命令必须经过 `--dry-run` 预演拿到签名校验，否则在未传 `--confirm <TOKEN>` / `--yes` 时以退出码 `10` 直接拦截，绝不绕过确认发真实委托。
+- **防重复下单保护**：全部 12 个资金/委托写接口严格限制为单次请求，遇到超时或断连立即返回对账提示（`AmbiguousOrderError`），绝不盲目重试。
+- **零密钥托管**：私钥与网关配置以 `0600` 权限仅保存在本地 `~/.config/huasheng/`，交易密码永不落盘，也不会在聊天或报错日志中明文回显。
+
+---
+
+<details>
+<summary>开发者与进阶：Python SDK、离线测试与文档索引</summary>
 
 ```python
 from huasheng import HuashengClient
 
 with HuashengClient() as client:
-    # Authenticate (encrypted via AES-128-ECB + PKCS7 before sending to Gateway)
-    client.session.trade_login("YOUR_TRADE_PIN")  # or read from os.environ["HUASHENG_TRADE_PIN"]
-
-    # High-level market quotes (canonical <CODE>.<MARKET> normalization + auto-subscribe)
+    client.session.trade_login("YOUR_TRADE_PIN")  # 或读取环境变量 HUASHENG_TRADE_PIN
     quotes = client.market_service.quotes(["700.HK", "AAPL.US", "600519.SH"])
-    for q in quotes:
-        print(q.symbol, q.last_price, q.change_pct)
-
-    # Portfolio summary (recomputes P&L from live quotes + FX rates)
     summary = client.portfolio_service.portfolio_summary(base_currency="HKD")
-    print(summary.total_equity, summary.total_unrealized_pnl)
-
-    # Dry-run order preview with pre-trade checks & signed confirm_token
     preview = client.trading_service.preview_order(
-        symbol="00700.HK",
-        side="buy",
-        quantity=100,
-        price=400.00,
-        entrust_type="limit",
+        symbol="00700.HK", side="buy", quantity=100, price=400.0, entrust_type="limit"
     )
-    print(preview.confirm_token, preview.warnings)
 ```
 
----
-
-## CLI Quickstart
-
-All commands support `--format json` (automatic when non-TTY) and `--format table`.
-
+全量离线校验（内置 HTTP + TCP Protobuf 仿真网关，无需实盘账号）：
 ```bash
-# Market Data
-huasheng --format json quote 00700.HK AAPL.US 600519.SH
-huasheng --format json depth AAPL.US --session regular --book totalview
-huasheng --format json kline AAPL.US --period day --count 30 --adjust qfq
-huasheng --format json options dates AAPL.US
-huasheng --format json options chain AAPL.US --expire 2025/06/20 --side call
-
-# Account & Portfolio
-huasheng --format json portfolio --market all --base HKD
-huasheng --format json assets --market all
-huasheng --format json positions --market all
-huasheng --format json order list --market all
-
-# Safe Order Execution (Exit-10 Gate + Signed Confirm Token)
-# 1. Preview & validate (exit 0, zero live orders sent)
-huasheng --format json order buy 00700.HK --qty 100 --price 400.00 --type limit --dry-run
-# 2. Execute after explicit user confirmation
-huasheng --format json order buy 00700.HK --qty 100 --price 400.00 --type limit --confirm <TOKEN>
-
-# Real-time NDJSON Streaming (TCP Protobuf Push)
-huasheng --format json stream watch --topics quote,orderbook --symbols 00700.HK AAPL.US --max-events 10 --timeout 30
-
-# Raw Escape Hatch (any of the 54 Gateway routes)
-huasheng --format json raw /hs/rate/queryList --params-json '{"rateType":"0"}'
+uv sync --dev && uv run ruff check src tests && uv run mypy src && uv run pytest -q
 ```
 
----
+- [官方 54 接口覆盖对照表](docs/API_COVERAGE.md) · [AI Skill 定义](skills/huasheng/SKILL.md) · [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [MIT License](LICENSE)
 
-## AI Skill Package (`skills/huasheng/`)
-
-This repository includes an installable Agent Skill modeled after Longbridge (`SKILL.md` + `references/` + `scripts/install.sh`) and `lark-cli` (`{ok, data, error, meta}` JSON envelope + `exit 10` high-risk approval gate):
-
-```bash
-# Install skill symlinks only
-bash skills/huasheng/scripts/install.sh --skill-only --target all
-
-# Supported targets: all | agents | gemini | claude | custom
-bash skills/huasheng/scripts/install.sh --skill-only --target custom --custom-dir /path/to/skills
-```
-
-Skill files:
-- [`skills/huasheng/SKILL.md`](skills/huasheng/SKILL.md) — Core skill rules, symbol formats, workflows, and reference index
-- [`skills/huasheng/agents/openai.yaml`](skills/huasheng/agents/openai.yaml) — Agent tool metadata
-- [`skills/huasheng/references/setup-and-auth.md`](skills/huasheng/references/setup-and-auth.md) — Gateway setup, RSA/AES auth, env vars
-- [`skills/huasheng/references/output-and-safety.md`](skills/huasheng/references/output-and-safety.md) — JSON envelope, exit codes (`0`/`1`/`2`/`3`/`10`), `exit 10` confirmation & ADR-0003 reconciliation
-- [`skills/huasheng/references/market-and-account.md`](skills/huasheng/references/market-and-account.md) — Market data, FX, account, portfolio, streaming & `raw`
-- [`skills/huasheng/references/trading-and-algo.md`](skills/huasheng/references/trading-and-algo.md) — Equity/option/conditional orders, algo orders, futures
+</details>
 
 ---
 
-## Safety & Resilience Design
-
-1. **Exit-10 High-Risk Confirmation Gate**: Any live mutating CLI command invoked without `--dry-run`, `--yes`, or a valid `--confirm <TOKEN>` exits immediately with code `10` (`confirmation_required`) before touching the Gateway.
-2. **Signed Cross-Process Confirm Tokens**: `--dry-run` generates an HMAC-SHA256 `confirm_token` (`v1.<expires>.<sig>`, 300s TTL) bound to the exact normalized action, symbol, side, quantity, price, and session.
-3. **ADR-0003 Single-Attempt Mutations**: All 12 mutating routes execute at most 1 outbound HTTP attempt; timeouts or drops raise `AmbiguousOrderError` with reconciliation guidance instead of risking duplicate orders.
-4. **Pre-Trade Validation**: Blocks suspended symbols, lot-size mismatches, excessive price deviations (`HUASHENG_MAX_PRICE_DEVIATION_PCT`), and insufficient buying power / sellable shares.
-5. **Zero-Secret Handling**: Config files are written `0600` (`0700` dir); PINs, private keys, and HMAC secrets are never written to `config.toml` and are masked (`***`) in `config show` and error logs.
-
----
-
-## Offline Testing & Verification
-
-Run the full lint, typecheck, and Mock-Gateway test suite completely offline with zero credentials:
-
-```bash
-uv sync --dev
-uv run ruff check src tests
-uv run mypy src
-uv run pytest -q
-```
-
----
-
-## Documentation
-
-- [Official API Coverage Matrix (`docs/API_COVERAGE.md`)](docs/API_COVERAGE.md)
-- [Security Policy (`SECURITY.md`)](SECURITY.md)
-- [Contributing Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md)
-
----
-
-## Disclaimer & License
-
-- **Unofficial Community SDK / Tooling**: This project is an independent open-source wrapper built against Huasheng's public OpenAPI documentation and SDK specifications. It is not affiliated with or endorsed by Huasheng (Valuable Capital / Sina).
-- **Trading Risk**: Algorithmic and CLI-driven securities/futures trading carries financial risk. Always verify orders with `--dry-run` and test thoroughly before live execution.
-- **License**: [MIT License](LICENSE)
+**免责声明**：本项目为依据华盛通公开 OpenAPI 文档与 SDK 规范封装的独立开源工具，非华盛证券/新浪官方产品；自动化交易存在市场风险，实盘下单前请务必先执行 `--dry-run` 核验。开源协议：[MIT License](LICENSE)。
