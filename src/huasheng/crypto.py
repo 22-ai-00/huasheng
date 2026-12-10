@@ -144,6 +144,30 @@ def decrypt_trade_pin(encrypted_b64: str, aes_key_b64: str = DEFAULT_TRADE_AES_K
         ) from exc
 
 
+def generate_rsa_1024_pkcs8_keypair() -> tuple[bytes, bytes, str]:
+    """Generate an unencrypted RSA-1024 PKCS#8 keypair and SPKI public key.
+
+    Returns ``(private_pkcs8_pem, public_spki_pem, public_spki_base64)``.
+    """
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    private_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    public_key = private_key.public_key()
+    public_pem = public_key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    public_der = public_key.public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    public_base64 = base64.b64encode(public_der).decode("ascii")
+    return private_pem, public_pem, public_base64
+
+
 def load_rsa_public_key(key_data: str | bytes) -> rsa.RSAPublicKey:
     """Load an RSA public key from PEM or raw SPKI Base64 / DER bytes."""
     if isinstance(key_data, str):
@@ -238,6 +262,7 @@ def redact_secrets(value: Any) -> Any:
 __all__ = [
     "decrypt_trade_pin",
     "encrypt_trade_pin",
+    "generate_rsa_1024_pkcs8_keypair",
     "load_rsa_public_key",
     "redact_secrets",
     "verify_rsa_sha1_signature",

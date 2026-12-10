@@ -14,6 +14,7 @@ try:
 except ImportError:  # pragma: no cover
     from click.exceptions import ClickException, UsageError  # type: ignore[import-not-found,no-redef]
 
+from huasheng import __version__
 from huasheng.cli.account_cmd import register_account_commands
 from huasheng.cli.algo_cmd import algo_app
 from huasheng.cli.auth_cmd import auth_app, config_app
@@ -28,6 +29,7 @@ from huasheng.cli.output import (
     run_cli_action,
     write_error_payload,
 )
+from huasheng.cli.setup_cmd import register_setup_commands
 from huasheng.cli.stream_cmd import stream_app
 from huasheng.cli.trade_cmd import order_app
 from huasheng.constants import ALL_ROUTES
@@ -40,6 +42,12 @@ app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"huasheng {__version__}")
+        raise typer.Exit(0)
 
 
 @app.callback()
@@ -58,6 +66,14 @@ def root_callback(
     ),
     config: Path | None = typer.Option(None, "--config", help="Path to config.toml."),
     verbose: bool = typer.Option(False, "--verbose", help="Enable verbose diagnostic metadata."),
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show huasheng CLI version and exit.",
+    ),
 ) -> None:
     """Configure global CLI options for all subcommands."""
     try:
@@ -158,6 +174,7 @@ def raw_cmd(
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(config_app, name="config")
+register_setup_commands(app)
 register_market_commands(app)
 register_account_commands(app)
 app.add_typer(order_app, name="order")

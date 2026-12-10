@@ -25,16 +25,30 @@ Production-ready Python SDK, AI-native CLI (`huasheng` / `hstong`), and installa
 
 ## Installation
 
+### One-Line AI Skill Install (`npx skills add`, Recommended)
+
+Install the `huasheng` Agent Skill directly into Claude Code, Antigravity/Gemini, Codex, or other compatible agents:
+
+```bash
+npx skills add 22-ai-00/huasheng -g -y
+```
+
+Then just send your AI Agent one sentence, for example:
+- *"帮我配置并授权华盛通账号，然后查询我的持仓和 00700.HK 行情"*
+- *"Set up my Huasheng account and check AAPL.US quote"*
+
+The skill guides the Agent to install the `huasheng` CLI standalone (via `scripts/install.sh --cli-only`, falling back to GitHub automatically with no manual `git clone` needed), run `huasheng --format json doctor`, and walk you through RSA-1024 PKCS#8 key generation, Gateway config, and terminal `TradeLogin` step by step.
+
 ### Requirements
 
 - Python `>= 3.11`
-- [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`
-- Running local [`HSOpenAPIGateway`](http://quant-open.hstong.com/api-docs/quick-start/command-line-download.html) for live market data and trading
+- [`uv`](https://docs.astral.sh/uv/) (recommended), `pipx`, or `pip`
+- Running local [`HSOpenAPIGateway`](http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html) for live market data and trading
 
-### Install CLI & AI Skill
+### Local Source Install (CLI + AI Skill Symlinks)
 
 ```bash
-git clone https://github.com/<owner>/huasheng.git
+git clone https://github.com/22-ai-00/huasheng.git
 cd huasheng
 
 # Install CLI + AI skill symlinks (agents, gemini, claude)
@@ -55,23 +69,34 @@ uv run huasheng --help
 
 ## Gateway & Authentication Setup
 
-1. **Huasheng Account & API Onboarding**:
+1. **Preflight Diagnosis (`doctor`)**:
+   ```bash
+   huasheng --format json doctor
+   ```
+   Reports exact readiness `stage`: `need_gateway_setup` → `need_gateway_start` → `need_trade_login` → `ready`.
+2. **Huasheng Account, RSA-1024 PKCS#8 Keys & Gateway Config**:
    - Open a Huasheng account via the Huashengtong App and complete the OpenAPI agreement/questionnaire.
-   - Generate an unencrypted **RSA 1024-bit PKCS#8** private key, upload the public key to the Huasheng Developer Portal, and complete one-time device binding.
-   - Start `HSOpenAPIGateway` (`127.0.0.1:11111` HTTP, `127.0.0.1:11112` TCP).
-2. **Initialize CLI Config & Authenticate (`TradeLogin`)**:
+   - Generate an unencrypted **RSA 1024-bit PKCS#8** keypair (`0600` private key, `0644` public key) and upload the public key to the Huasheng Developer Portal:
+     ```bash
+     huasheng --format json setup keygen
+     ```
+   - Generate `gateway-config.xml` (with `<disableSSLVerify>0</disableSSLVerify>`) and sync CLI `config.toml`:
+     ```bash
+     huasheng --format json setup gateway-config --country-code CHN --trade-source CHN --env prod
+     ```
+   - Copy `gateway-config.xml` to your `HSOpenAPIGateway` directory as `config.xml`, fill `<mobile>` if left as `YOUR_MOBILE_NUMBER`, start `HSOpenAPIGateway` (`127.0.0.1:11111` HTTP, `127.0.0.1:11112` TCP), and complete one-time SMS device binding if prompted.
+3. **Authenticate (`TradeLogin`) & Re-Check**:
 
 ```bash
-# Create ${XDG_CONFIG_HOME:-~/.config}/huasheng/config.toml (0600 permissions)
-huasheng config init --host 127.0.0.1 --http-port 11111 --tcp-port 11112 --env prod
-
 # Verify Gateway connectivity
 huasheng auth check
 
-# Authenticate via stdin or HUASHENG_TRADE_PIN (never pass plaintext PIN on argv)
+# Authenticate interactively or via stdin / HUASHENG_TRADE_PIN (never pass plaintext PIN on argv)
+huasheng auth login
 printf '%s\n' "$HUASHENG_TRADE_PIN" | huasheng auth login --pin-stdin
 
-# Inspect session status and redacted config
+# Confirm full readiness
+huasheng --format json doctor
 huasheng auth status
 huasheng config show
 ```

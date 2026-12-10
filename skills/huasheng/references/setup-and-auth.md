@@ -2,46 +2,92 @@
 
 Huasheng (华盛通) OpenAPI uses a **local/self-hosted Gateway architecture** (`HSOpenAPIGateway` v2.4.1). The `huasheng` CLI connects over loopback (`127.0.0.1:11111` HTTP, `127.0.0.1:11112` TCP) to your running `HSOpenAPIGateway` process, which holds your upstream TLS/RSA session.
 
-**Official Documentation:** <http://quant-open.hstong.com/api-docs/>
+- **Official Documentation:** <http://quant-open.hstong.com/api-docs/>
+- **Onboarding Guidelines:** <http://quant-open.hstong.com/api-docs/introduction/guidelines.html>
+- **Developer Portal (Apply & Upload Public Key):** <https://passport.hstong.com/login?target=https%253A%252F%252Fquant-open.hstong.com%252Fdeveloper%252Fapply>
+- **Gateway & SDK Downloads (v2.4.1):** <http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html>
 
 ---
 
-## 1. Prerequisites (Huasheng Account & Gateway)
+## 1. Interactive Agent Onboarding State Machine (`huasheng doctor`)
 
-1. **Open Account & Sign API Agreement**: Open a Huasheng securities/futures account in the Huashengtong App and complete the OpenAPI application/questionnaire (review typically takes 2–3 business days).
-2. **Generate RSA 1024-bit PKCS#8 Keypair** (unencrypted private key required by Gateway):
-   ```bash
-   openssl genrsa -out rsa_private_raw.pem 1024
-   openssl pkcs8 -topk8 -inform PEM -in rsa_private_raw.pem -outform PEM -nocrypt -out rsa_private_pkcs8.pem
-   openssl rsa -in rsa_private_raw.pem -pubout -out rsa_public.pem
-   ```
-   Upload `rsa_public.pem` in the Huasheng Developer Portal and note the platform public key (`platPubKeyPath`).
-3. **Configure & Start `HSOpenAPIGateway` (v2.4.1)**:
-   - Configure `config.xml` (`domain`: `https://openapi.hstong.com` for prod or `https://openapi-daily.hstong.com` for test; `privateKeyPath`, `platPubKeyPath`, `mobile`, `countryCode`, `tradeSource`: `CHN`/`HKG`, `listenIp`: `127.0.0.1`, `listenHttpPort`: `11111`, `listenTcpPort`: `11112`).
-   - Complete one-time device binding via official `HsOpenAPIDeviceBind` or Gateway's first-run SMS verification flow.
-   - Keep `HSOpenAPIGateway` running locally while using `huasheng`.
-
-> **Account scope**: One Huasheng developer account maps 1:1 to one Huasheng ID and its underlying securities/futures account.
-
----
-
-## 2. Configure the `huasheng` CLI
+Always start onboarding or troubleshooting with the read-only diagnostic command:
 
 ```bash
-# Check config file location (default: ${XDG_CONFIG_HOME:-~/.config}/huasheng/config.toml)
-huasheng --format json config path
-
-# Initialize local config (created with 0700 dir / 0600 file permissions)
-huasheng --format json config init --host 127.0.0.1 --http-port 11111 --tcp-port 11112 --env prod
-
-# Update individual settings
-huasheng --format json config set timeout 15.0
-
-# Inspect effective configuration (sensitive fields are always masked as ***)
-huasheng --format json config show
+huasheng --format json doctor
 ```
 
-### Environment Variables & Precedence
+Inspect `data.stage` and follow the corresponding branch **one step at a time**:
+
+| `data.stage` | Meaning | Agent Action |
+|---|---|---|
+| `ready` | Gateway reachable + `TradeLogin` active | Proceed immediately to the user's requested query or trade workflow. |
+| `need_trade_login` | Gateway reachable, session not logged in | Tell the user to run `huasheng auth login` in their terminal (or export `HUASHENG_TRADE_PIN`), then re-run `doctor`. **NEVER** ask for Trade PIN in chat. |
+| `need_gateway_start` | Config/keys exist locally, Gateway HTTP port unreachable | Ask the user to start `HSOpenAPIGateway` (or run `huasheng config init` if Gateway uses custom host/port), then re-run `doctor`. |
+| `need_gateway_setup` | No config, keys, or reachable Gateway found | Walk through Steps 1–6 in Section 2 below interactively. |
+
+---
+
+## 2. Step-by-Step Guided First-Time Setup (`need_gateway_setup`)
+
+### Step A — Confirm Account & OpenAPI Approval
+- Ask the user whether they have already opened a Huasheng account in the Huashengtong App and submitted/approved the OpenAPI developer agreement & questionnaire at `data.official_links.guidelines` (compliance review typically takes 2–3 business days).
+- Note: One Huasheng developer account maps 1:1 to one Huasheng ID and its underlying securities/futures account.
+
+### Step B — Generate RSA-1024 PKCS#8 Keypair (`setup keygen`)
+Run:
+```bash
+huasheng --format json setup keygen
+```
+- Creates `${XDG_CONFIG_HOME:-~/.config}/huasheng/keys/rsa_private_pkcs8.pem` (`0600`, unencrypted PKCS#8) and `rsa_public.pem` (`0644`, SPKI).
+- Never print or read `rsa_private_pkcs8.pem`. Share only `public_key_path`, `public_key_pem` / `public_key_base64`, and `portal_url` with the user so they can upload the public key in the Huasheng Developer Portal.
+- Add `--force` only if regenerating keys not yet bound on the Developer Portal.
+
+### Step C — Download `HSOpenAPIGateway` (v2.4.1)
+Direct the user to `http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html` and match their OS (`data.platform`):
+- **Windows (`win32`)**: `HSOpenAPIGateway` GUI installer (`.exe`) or CLI archive (`.zip`)
+- **macOS (`darwin`)**: `HSOpenAPIGateway` GUI disk image (`.dmg`)
+- **Linux (`linux`)**: `HSOpenAPIGateway` CLI archive (`.tar.gz`)
+
+### Step D — Generate `gateway-config.xml` & Sync CLI `config.toml` (`setup gateway-config`)
+```bash
+# Generates ${XDG_CONFIG_HOME:-~/.config}/huasheng/gateway-config.xml (0600)
+# with mobile placeholder YOUR_MOBILE_NUMBER unless --mobile / --mobile-stdin is provided,
+# and syncs host/ports/env into config.toml by default.
+huasheng --format json setup gateway-config \
+  --country-code CHN \
+  --trade-source CHN \
+  --env prod
+```
+- Never ask the user to paste sensitive phone numbers in chat unless they explicitly choose to; leaving `--mobile` unset safely writes `YOUR_MOBILE_NUMBER` so the user edits `<mobile>` locally before launching Gateway (or fills it via GUI settings).
+- `--trade-source` supports `CHN` or `HKG`; `--env` supports `prod` (`https://openapi.hstong.com`) or `test` (`https://openapi-daily.hstong.com`).
+- Generated XML keeps `<disableSSLVerify>0</disableSSLVerify>` (TLS verification enabled) and auto-points `<privateKeyPath>` to `rsa_private_pkcs8.pem`.
+
+### Step E — Start `HSOpenAPIGateway` & Bind Device
+- For Gateway CLI: copy `gateway-config.xml` as `config.xml` into the Gateway directory (filling `<mobile>` if placeholder), run `HSOpenAPIGateway`, and complete one-time SMS device verification if prompted.
+- For Gateway GUI: import `rsa_private_pkcs8.pem` and login credentials in GUI settings, and confirm local HTTP `127.0.0.1:11111` / TCP `127.0.0.1:11112` listeners are running.
+
+### Step F — Terminal `TradeLogin` & Verify `doctor`
+Instruct the user to authenticate in their own terminal:
+```bash
+huasheng auth login
+```
+Then verify readiness with:
+```bash
+huasheng --format json doctor
+```
+When `data.stage == "ready"` and `data.ready == true`, proceed with the user's stock query or trading request.
+
+---
+
+## 3. Manual CLI Config & Environment Variables
+
+```bash
+huasheng --format json config path
+huasheng --format json config init --host 127.0.0.1 --http-port 11111 --tcp-port 11112 --env prod
+huasheng --format json config set timeout 15.0
+huasheng --format json config show
+```
 
 Precedence order: **CLI flags > environment variables > `config.toml` > defaults**.
 
@@ -62,26 +108,17 @@ Precedence order: **CLI flags > environment variables > `config.toml` > defaults
 
 ---
 
-## 3. Authenticate (`TradeLogin`)
-
-**Mandatory gate**: Both trading endpoints AND real-time market data endpoints require an active `TradeLogin` session.
+## 4. Direct Session Commands & Security Rules
 
 ```bash
-# 1. Verify Gateway connectivity
-huasheng --format json auth check
-
-# 2. Check current login status
-huasheng --format json auth status
-
-# 3. Log in securely (recommended: stdin or HUASHENG_TRADE_PIN env var, or interactive prompt)
+huasheng --format json auth check      # Gateway HTTP/TCP reachability
+huasheng --format json auth status     # Gateway + TradeLogin session status
 printf '%s\n' "$HUASHENG_TRADE_PIN" | huasheng --format json auth login --pin-stdin
-
-# 4. Log out when finished
 huasheng --format json auth logout
 ```
 
-### Security Rules (Non-Negotiable)
+### Non-Negotiable Security Rules
 
-- **Never** pass a trade PIN as a plaintext CLI flag or write it into `config.toml`, scripts, logs, or chat responses.
+- **Never** ask the user to type their Trade PIN in chat or pass a PIN on CLI argv (`--pin` does not exist).
 - **Never** read, print, or commit `rsa_private_pkcs8.pem`, `.env`, or `confirm_hmac.key`.
 - Trade session lifetime follows your Huasheng App security setting; re-run `auth login` after Gateway restart or disconnect (`exit 3`, code `1012`).

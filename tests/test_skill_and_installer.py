@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -17,25 +18,33 @@ INSTALL_SH = SKILL_DIR / "scripts" / "install.sh"
 API_COVERAGE_MD = REPO_ROOT / "docs" / "API_COVERAGE.md"
 
 
-def _parse_frontmatter(text: str) -> dict[str, str]:
+def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
     match = re.match(r"^---\n(.*?)\n---\n", text, flags=re.DOTALL)
     assert match is not None, "SKILL.md must begin with YAML frontmatter delimited by ---"
+    raw_fm = match.group(1)
     result: dict[str, str] = {}
-    for line in match.group(1).splitlines():
+    for line in raw_fm.splitlines():
         if not line.strip() or line.strip().startswith("#"):
+            continue
+        if line.startswith((" ", "\t")):
             continue
         if ":" in line:
             key, val = line.split(":", 1)
             result[key.strip()] = val.strip().strip('"').strip("'")
-    return result
+    return result, raw_fm
 
 
 def test_skill_markdown_frontmatter_and_reference_links() -> None:
     text = SKILL_MD.read_text(encoding="utf-8")
-    fm = _parse_frontmatter(text)
+    fm, raw_fm = _parse_frontmatter(text)
     assert fm.get("name") == "huasheng"
     assert fm.get("version")
     assert "huasheng" in fm.get("description", "").lower()
+    assert "metadata:" in raw_fm
+    assert 'bins: ["huasheng"]' in raw_fm
+    assert "huasheng --format json doctor" in text
+    assert "setup keygen" in text
+    assert "setup gateway-config" in text
 
     # Check all local markdown links resolve to real files under skills/huasheng
     links = re.findall(r"\[[^\]]+\]\(([^)]+)\)", text)
@@ -155,3 +164,43 @@ def test_installer_all_targets_under_isolated_home(tmp_path: Path) -> None:
     for link in expected_links:
         assert link.is_symlink(), f"Expected symlink missing: {link}"
         assert link.resolve() == SKILL_DIR.resolve()
+
+
+def test_installer_standalone_npx_skills_dir_falls_back_to_github(tmp_path: Path) -> None:
+    isolated_home = tmp_path / "isolated_home"
+    standalone_skill_dir = isolated_home / ".agents" / "skills" / "huasheng"
+    standalone_skill_dir.parent.mkdir(parents=True)
+    shutil.copytree(SKILL_DIR, standalone_skill_dir)
+
+    standalone_installer = standalone_skill_dir / "scripts" / "install.sh"
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(isolated_home),
+    }
+
+    res = subprocess.run(
+        ["bash", str(standalone_installer), "--cli-only", "--dry-run"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "git+https://github.com/22-ai-00/huasheng.git" in res.stdout
+
+    override_res = subprocess.run(
+        [
+            "bash",
+            str(standalone_installer),
+            "--cli-only",
+            "--source",
+            "/custom/local/pkg",
+            "--dry-run",
+        ],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert override_res.returncode == 0, override_res.stderr
+    assert "/custom/local/pkg" in override_res.stdout

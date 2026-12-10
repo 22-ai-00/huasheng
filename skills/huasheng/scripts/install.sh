@@ -5,10 +5,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${SKILL_DIR}/../.." && pwd)"
 
+DEFAULT_REMOTE_SOURCE="git+https://github.com/22-ai-00/huasheng.git"
+
 SKILL_ONLY=0
 CLI_ONLY=0
 TARGET="all"
 CUSTOM_DIR=""
+PACKAGE_SOURCE=""
 DRY_RUN=0
 
 usage() {
@@ -22,6 +25,8 @@ Options:
   --cli-only              Install the `huasheng` CLI only (skip skill symlinks)
   --target <TARGET>       Skill target: all | agents | gemini | claude | custom (default: all)
   --custom-dir <PATH>     Parent directory for custom target (required when --target custom)
+  --source <PATH_OR_URL>  Python package path or git URL for CLI install
+                          (default: local repo if pyproject.toml exists, else GitHub repo)
   --dry-run               Print planned actions and exit 0 without modifying the filesystem
   -h, --help              Show this help message and exit
 
@@ -32,7 +37,8 @@ Skill symlink destinations:
   custom  -> <PATH>/huasheng
 
 CLI installation:
-  Prefers `uv tool install --force <repo>` and falls back to `pip install --user <repo>`.
+  Resolution order: --source > HUASHENG_PACKAGE_SOURCE > local repo > GitHub remote.
+  Installer chain: uv tool install --force -> pipx install --force -> pip/pip3 install --user.
 EOF
 }
 
@@ -68,6 +74,18 @@ while [ "$#" -gt 0 ]; do
       ;;
     --custom-dir=*)
       CUSTOM_DIR="${1#*=}"
+      shift
+      ;;
+    --source)
+      if [ "$#" -lt 2 ]; then
+        echo "Error: --source requires a path or URL" >&2
+        exit 2
+      fi
+      PACKAGE_SOURCE="$2"
+      shift 2
+      ;;
+    --source=*)
+      PACKAGE_SOURCE="${1#*=}"
       shift
       ;;
     --dry-run)
@@ -159,24 +177,41 @@ if [ "$CLI_ONLY" -eq 0 ]; then
 fi
 
 if [ "$SKILL_ONLY" -eq 0 ]; then
+  if [ -n "$PACKAGE_SOURCE" ]; then
+    PKG_SRC="$PACKAGE_SOURCE"
+  elif [ -n "${HUASHENG_PACKAGE_SOURCE:-}" ]; then
+    PKG_SRC="${HUASHENG_PACKAGE_SOURCE}"
+  elif [ -f "${REPO_DIR}/pyproject.toml" ]; then
+    PKG_SRC="$REPO_DIR"
+  else
+    PKG_SRC="$DEFAULT_REMOTE_SOURCE"
+  fi
+
   if command -v uv >/dev/null 2>&1; then
-    run_cmd uv tool install --force "$REPO_DIR"
+    run_cmd uv tool install --force "$PKG_SRC"
+  elif command -v pipx >/dev/null 2>&1; then
+    run_cmd pipx install --force "$PKG_SRC"
   elif command -v pip >/dev/null 2>&1; then
-    run_cmd pip install --user "$REPO_DIR"
+    run_cmd pip install --user "$PKG_SRC"
   elif command -v pip3 >/dev/null 2>&1; then
-    run_cmd pip3 install --user "$REPO_DIR"
+    run_cmd pip3 install --user "$PKG_SRC"
   else
     if [ "$DRY_RUN" -eq 1 ]; then
-      echo "[dry-run] uv tool install --force $REPO_DIR (fallback: pip install --user $REPO_DIR)"
+      echo "[dry-run] uv tool install --force $PKG_SRC (fallback: pipx install --force / pip install --user $PKG_SRC)"
     else
-      echo "Error: Neither 'uv' nor 'pip'/'pip3' was found on PATH." >&2
+      echo "Error: Neither 'uv', 'pipx', nor 'pip'/'pip3' was found on PATH." >&2
       exit 1
     fi
+  fi
+
+  if [ "$DRY_RUN" -eq 0 ] && ! command -v huasheng >/dev/null 2>&1; then
+    echo "Note: 'huasheng' is not currently on PATH. Add \$HOME/.local/bin to your PATH, e.g.:"
+    echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
   fi
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "[dry-run] No filesystem changes were made."
 else
-  echo "Done. Run 'huasheng --help' and 'huasheng auth status' to verify."
+  echo "Done. Run 'huasheng --format json doctor' and 'huasheng --help' to verify."
 fi
