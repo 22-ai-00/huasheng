@@ -1,0 +1,10 @@
+interface:
+  display_name: "Huasheng (华盛通)"
+  short_description: "Query market data, inspect portfolios, and safely execute HK/US/CN/Futures trades via Huasheng OpenAPI Gateway."
+  default_prompt: "Use the huasheng skill and CLI (--format json) to check gateway auth status, query quotes or portfolio holdings, preview orders with --dry-run, and enforce exit-10 user confirmation before any live order mutation."
+
+dependencies:
+  tools:
+    - type: "cli"
+      value: "huasheng"
+      description: "Huasheng OpenAPI CLI (alias: hstong) backed by local HSOpenAPIGateway."
