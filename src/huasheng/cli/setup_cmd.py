@@ -25,7 +25,7 @@ from huasheng.cli.output import CliContext, emit_error, get_cli_context, run_cli
 from huasheng.config import HuashengConfig, resolve_config_path
 from huasheng.constants import ExchangeType
 from huasheng.crypto import generate_rsa_1024_pkcs8_keypair
-from huasheng.errors import AuthError, GatewayError, HuashengError, ValidationError
+from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError, ValidationError
 
 OFFICIAL_DOCS_URL = "http://quant-open.hstong.com/api-docs/"
 OFFICIAL_GUIDELINES_URL = "http://quant-open.hstong.com/api-docs/introduction/guidelines.html"
@@ -1048,9 +1048,7 @@ def doctor_cmd(
                 try:
                     client.account.query_margin_fund_info(ExchangeType.K)
                     logged_in = True
-                except AuthError as exc:
-                    auth_reason = exc.subtype
-                except GatewayError as exc:
+                except (AuthError, GatewayError, UpstreamError) as exc:
                     auth_reason = exc.subtype
 
         if health["http_reachable"] and logged_in:

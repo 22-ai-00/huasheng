@@ -79,6 +79,8 @@ def map_upstream_error(err_text: str, *, route: str) -> HuashengError:
         or "未登录" in message
         or "登录超时" in message
         or "挤下线" in message
+        or "交易登录" in message
+        or "先登录" in message
         or "not logged in" in lowered
         or "unauthorized" in lowered
     ):

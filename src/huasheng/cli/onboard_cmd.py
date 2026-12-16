@@ -30,7 +30,7 @@ from huasheng.cli.setup_cmd import (
 )
 from huasheng.config import resolve_config_path
 from huasheng.constants import ExchangeType
-from huasheng.errors import AuthError, GatewayError, HuashengError
+from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError
 
 
 def _check_ready_state(cli_ctx: CliContext) -> tuple[bool, bool, bool]:
@@ -42,7 +42,7 @@ def _check_ready_state(cli_ctx: CliContext) -> tuple[bool, bool, bool]:
             try:
                 client.account.query_margin_fund_info(ExchangeType.K)
                 logged_in = True
-            except (AuthError, GatewayError):
+            except (AuthError, GatewayError, UpstreamError):
                 logged_in = False
         return bool(health["http_reachable"]), bool(health["tcp_reachable"]), logged_in
 

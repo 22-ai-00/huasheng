@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from huasheng import __version__
 from huasheng.constants import Routes
 from huasheng.crypto import load_rsa_public_key
+from huasheng.errors import AuthError
+from huasheng.transport import map_upstream_error
 from tests.conftest import build_clean_env
 from tests.mock_gateway import MockGateway
 
@@ -496,3 +498,38 @@ def test_setup_gateway_start_refuses_placeholder_mobile(
     assert err["ok"] is False
     assert err["error"]["code"] == "MOBILE_NOT_CONFIGURED"
     assert "--mobile-prompt" in err["error"]["hint"]
+
+
+def test_doctor_and_transport_classify_chinese_trade_login_error(
+    mock_gateway: MockGateway,
+    isolated_huasheng_dirs: dict[str, Path],
+) -> None:
+    msg = "交易相关接口都必须交易登录成功后才可以调用"
+    mapped = map_upstream_error(msg, route=Routes.TRADE_QUERY_MARGIN_FUND_INFO)
+    assert isinstance(mapped, AuthError)
+    assert mapped.subtype == "not_logged_in"
+    assert mapped.exit_code == 3
+
+    mock_gateway.enqueue_response(
+        Routes.TRADE_QUERY_MARGIN_FUND_INFO,
+        ok=False,
+        err=msg,
+    )
+    res = _run_cli(
+        [
+            "--format",
+            "json",
+            "--host",
+            mock_gateway.host,
+            "--port",
+            str(mock_gateway.http_port),
+            "--tcp-port",
+            str(mock_gateway.tcp_port),
+            "doctor",
+        ]
+    )
+    assert res.returncode == 0, res.stderr
+    data = json.loads(res.stdout)["data"]
+    assert data["stage"] == "need_trade_login"
+    assert data["checks"]["logged_in"] is False
+    assert data["checks"]["auth_reason"] == "not_logged_in"

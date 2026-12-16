@@ -10,7 +10,7 @@ import typer
 from huasheng.cli.output import CliContext, run_cli_action
 from huasheng.config import HuashengConfig, resolve_config_path, resolve_state_dir
 from huasheng.constants import ExchangeType
-from huasheng.errors import AuthError, GatewayError, ValidationError
+from huasheng.errors import AuthError, GatewayError, UpstreamError, ValidationError
 
 auth_app = typer.Typer(name="auth", help="Manage Gateway trade login session and health.")
 config_app = typer.Typer(name="config", help="Manage local Huasheng CLI configuration.")
@@ -86,7 +86,7 @@ def auth_status(ctx: typer.Context) -> None:
                     False,
                     1,
                 )
-            except GatewayError as exc:
+            except (GatewayError, UpstreamError) as exc:
                 return (
                     {
                         **health,

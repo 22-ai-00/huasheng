@@ -29,7 +29,7 @@ from huasheng.cli.setup_cmd import (
 )
 from huasheng.config import resolve_config_path, resolve_state_dir
 from huasheng.constants import ExchangeType
-from huasheng.errors import AuthError, GatewayError, HuashengError, ValidationError
+from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError, ValidationError
 
 DEFAULT_TMUX_SESSION = "huasheng-gateway"
 SYSTEMD_UNIT_NAME = "huasheng-gateway.service"
@@ -529,9 +529,7 @@ def gateway_status(
                 try:
                     client.account.query_margin_fund_info(ExchangeType.K)
                     logged_in = True
-                except AuthError as exc:
-                    auth_reason = exc.subtype
-                except GatewayError as exc:
+                except (AuthError, GatewayError, UpstreamError) as exc:
                     auth_reason = exc.subtype
 
         payload: dict[str, Any] = {
