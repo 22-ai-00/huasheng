@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -285,3 +288,211 @@ def test_setup_gateway_config_xml_escaping_privacy_and_sync(
     parsed_custom = ET.fromstring(stdin_out.read_text(encoding="utf-8"))
     assert parsed_custom.findtext("mobile") == secret_mobile
     assert parsed_custom.findtext("domain") == "https://openapi.hstong.com"
+
+
+def _make_tar_gz(archive_path: Path, entries: list[tuple[str, bytes, int]]) -> Path:
+    with tarfile.open(archive_path, "w:gz") as tf:
+        for name, data, mode in entries:
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            info.mode = mode
+            tf.addfile(info, io.BytesIO(data))
+    return archive_path
+
+
+def test_setup_gateway_install_archive_idempotent_and_doctor(
+    isolated_huasheng_dirs: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    closed_http = _get_unused_port()
+    closed_tcp = _get_unused_port()
+
+    # Create gateway-config.xml first (with placeholder mobile)
+    cfg_res = _run_cli(
+        [
+            "--format",
+            "json",
+            "setup",
+            "gateway-config",
+            "--country-code",
+            "CHN",
+            "--trade-source",
+            "HKG",
+            "--http-port",
+            str(closed_http),
+            "--tcp-port",
+            str(closed_tcp),
+        ]
+    )
+    assert cfg_res.returncode == 0, cfg_res.stderr
+    gw_cfg_path = Path(json.loads(cfg_res.stdout)["data"]["gateway_config_path"])
+
+    # Before install, doctor reports gateway_installed = False
+    doc_before = _run_cli(["--format", "json", "doctor"])
+    assert doc_before.returncode == 0, doc_before.stderr
+    doc_before_data = json.loads(doc_before.stdout)["data"]
+    assert doc_before_data["stage"] == "need_gateway_start"
+    assert doc_before_data["checks"]["gateway_installed"] is False
+    assert "gateway-install" in doc_before_data["next_step"]["command"]
+
+    archive_path = _make_tar_gz(
+        tmp_path / "gw.tar.gz",
+        [("HSOpenAPIGateway", b"#!/bin/sh\necho fake gateway\n", 0o755)],
+    )
+
+    install_res = _run_cli(
+        [
+            "--format",
+            "json",
+            "setup",
+            "gateway-install",
+            "--archive",
+            str(archive_path),
+        ]
+    )
+    assert install_res.returncode == 0, install_res.stderr
+    inst_env = json.loads(install_res.stdout)
+    assert inst_env["ok"] is True
+    inst_data = inst_env["data"]
+    assert inst_data["already_installed"] is False
+    assert inst_data["config_linked"] is True
+    assert inst_data["mobile_placeholder"] is True
+
+    binary_path = Path(inst_data["binary_path"])
+    assert binary_path.is_file()
+    assert os.access(binary_path, os.X_OK)
+
+    config_xml = Path(inst_data["config_xml_path"])
+    assert config_xml.is_symlink()
+    assert config_xml.resolve() == gw_cfg_path.resolve()
+
+    # Re-running without --force reports already_installed = True
+    again_res = _run_cli(
+        [
+            "--format",
+            "json",
+            "setup",
+            "gateway-install",
+            "--archive",
+            str(archive_path),
+        ]
+    )
+    assert again_res.returncode == 0, again_res.stderr
+    again_data = json.loads(again_res.stdout)["data"]
+    assert again_data["already_installed"] is True
+    assert again_data["config_linked"] is True
+
+    # After install, doctor reports gateway_installed = True
+    doc_after = _run_cli(["--format", "json", "doctor"])
+    assert doc_after.returncode == 0, doc_after.stderr
+    doc_after_data = json.loads(doc_after.stdout)["data"]
+    assert doc_after_data["stage"] == "need_gateway_start"
+    assert doc_after_data["checks"]["gateway_installed"] is True
+    assert doc_after_data["checks"]["gateway_binary_path"] == str(binary_path)
+    assert "gateway-start" in doc_after_data["next_step"]["command"]
+
+
+def test_setup_gateway_install_rejects_unsafe_archive(
+    isolated_huasheng_dirs: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    evil_archive = _make_tar_gz(
+        tmp_path / "evil.tar.gz",
+        [("../evil", b"boom", 0o644)],
+    )
+    res = _run_cli(
+        [
+            "--format",
+            "json",
+            "setup",
+            "gateway-install",
+            "--archive",
+            str(evil_archive),
+        ]
+    )
+    assert res.returncode != 0
+    err = json.loads(res.stderr)
+    assert err["ok"] is False
+    assert err["error"]["code"] == "UNSAFE_ARCHIVE"
+
+
+def test_setup_gateway_config_mobile_prompt_and_preserve_on_force(
+    isolated_huasheng_dirs: dict[str, Path],
+) -> None:
+    mobile_num = "13800000000"
+    res = _run_cli(
+        [
+            "--format",
+            "json",
+            "setup",
+            "gateway-config",
+            "--country-code",
+            "CHN",
+            "--trade-source",
+            "HKG",
+            "--mobile-prompt",
+        ],
+        stdin_text=f"{mobile_num}\n",
+    )
+    assert res.returncode == 0, res.stderr
+    assert mobile_num not in res.stdout
+    assert mobile_num not in res.stderr
+    data = json.loads(res.stdout)["data"]
+    assert data["mobile_configured"] is True
+    assert data["mobile_placeholder"] is False
+
+    xml_path = Path(data["gateway_config_path"])
+    parsed = ET.fromstring(xml_path.read_text(encoding="utf-8"))
+    assert parsed.findtext("mobile") == mobile_num
+
+    # Re-running with --force without any mobile flag preserves the existing real mobile
+    force_res = _run_cli(
+        [
+            "--format",
+            "json",
+            "setup",
+            "gateway-config",
+            "--force",
+            "--country-code",
+            "HKG",
+            "--trade-source",
+            "HKG",
+        ]
+    )
+    assert force_res.returncode == 0, force_res.stderr
+    assert mobile_num not in force_res.stdout
+    assert mobile_num not in force_res.stderr
+    force_data = json.loads(force_res.stdout)["data"]
+    assert force_data["mobile_configured"] is True
+    assert force_data["mobile_placeholder"] is False
+    parsed_after = ET.fromstring(xml_path.read_text(encoding="utf-8"))
+    assert parsed_after.findtext("mobile") == mobile_num
+    assert parsed_after.findtext("countryCode") == "HKG"
+
+
+def test_setup_gateway_start_refuses_placeholder_mobile(
+    isolated_huasheng_dirs: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    marker_file = tmp_path / "should_not_exist"
+    fake_script = f"#!/bin/sh\ntouch '{marker_file}'\n".encode()
+    archive_path = _make_tar_gz(
+        tmp_path / "gw.tar.gz",
+        [("HSOpenAPIGateway", fake_script, 0o755)],
+    )
+
+    cfg_res = _run_cli(["--format", "json", "setup", "gateway-config", "--trade-source", "HKG"])
+    assert cfg_res.returncode == 0, cfg_res.stderr
+
+    inst_res = _run_cli(
+        ["--format", "json", "setup", "gateway-install", "--archive", str(archive_path)]
+    )
+    assert inst_res.returncode == 0, inst_res.stderr
+
+    start_res = _run_cli(["--format", "json", "setup", "gateway-start"])
+    assert start_res.returncode == 2
+    assert not marker_file.exists()
+    err = json.loads(start_res.stderr)
+    assert err["ok"] is False
+    assert err["error"]["code"] == "MOBILE_NOT_CONFIGURED"
+    assert "--mobile-prompt" in err["error"]["hint"]

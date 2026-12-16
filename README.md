@@ -52,12 +52,14 @@
    uv tool install git+https://github.com/22-ai-00/huasheng.git
    # 或使用 pip：pip install --user git+https://github.com/22-ai-00/huasheng.git
    ```
-2. **一键生成密钥与网关配置，并启动本地网关**：
+2. **一键生成密钥、自动下载安装并启动本地网关**：
    ```bash
-   huasheng setup keygen          # 生成 RSA-1024 PKCS#8 密钥，把输出的公钥贴到华盛开发者后台
-   huasheng setup gateway-config  # 生成 gateway-config.xml 并自动同步 CLI 配置
+   huasheng setup keygen                                           # 生成 RSA-1024 PKCS#8 密钥，把公钥与出口 IP 填到华盛开发者后台
+   huasheng setup gateway-config --trade-source HKG                # 生成 gateway-config.xml 并同步 CLI 配置（国际/香港源 HKG，大陆源 CHN）
+   huasheng setup gateway-install                                  # 自动下载官方 HSOpenAPIGateway 并关联 config.xml（macOS 下载 .dmg）
+   huasheng setup gateway-config --force --trade-source HKG --mobile-prompt  # 本机终端隐藏输入登录手机号
+   huasheng setup gateway-start                                    # 启动网关并完成首次短信设备绑定（建议在 tmux/screen 中运行）
    ```
-   从官网下载并运行 [HSOpenAPIGateway](http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html)（支持 macOS / Windows / Linux），导入上述配置并完成首次短信设备绑定。
 3. **本机终端登录并验收**：
    ```bash
    huasheng auth login            # 终端隐藏输入 6 位交易密码

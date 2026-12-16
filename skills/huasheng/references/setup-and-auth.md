@@ -23,7 +23,7 @@ Inspect `data.stage` and follow the corresponding branch **one step at a time**:
 |---|---|---|
 | `ready` | Gateway reachable + `TradeLogin` active | Proceed immediately to the user's requested query or trade workflow. |
 | `need_trade_login` | Gateway reachable, session not logged in | Tell the user to run `huasheng auth login` in their terminal (or export `HUASHENG_TRADE_PIN`), then re-run `doctor`. **NEVER** ask for Trade PIN in chat. |
-| `need_gateway_start` | Config/keys exist locally, Gateway HTTP port unreachable | Ask the user to start `HSOpenAPIGateway` (or run `huasheng config init` if Gateway uses custom host/port), then re-run `doctor`. |
+| `need_gateway_start` | Config/keys exist locally, Gateway HTTP port unreachable | If `checks.gateway_installed` is `false`, run `huasheng --format json setup gateway-install` first; then ask the user to fill `<mobile>` via `--mobile-prompt` (if needed) and run `huasheng setup gateway-start` in their own terminal/tmux (or `huasheng config init` if Gateway uses custom host/port), then re-run `doctor`. |
 | `need_gateway_setup` | No config, keys, or reachable Gateway found | Walk through Steps 1–6 in Section 2 below interactively. |
 
 ---
@@ -41,31 +41,45 @@ huasheng --format json setup keygen
 ```
 - Creates `${XDG_CONFIG_HOME:-~/.config}/huasheng/keys/rsa_private_pkcs8.pem` (`0600`, unencrypted PKCS#8) and `rsa_public.pem` (`0644`, SPKI).
 - Never print or read `rsa_private_pkcs8.pem`. Share only `public_key_path`, `public_key_pem` / `public_key_base64`, and `portal_url` with the user so they can upload the public key in the Huasheng Developer Portal.
+- Also remind the user to add the **public egress IP** of the machine running `HSOpenAPIGateway` to the Developer Portal IP whitelist (on cloud VMs, assign a **static external IP** so reboots do not invalidate the whitelist).
 - Add `--force` only if regenerating keys not yet bound on the Developer Portal.
 
-### Step C — Download `HSOpenAPIGateway` (v2.4.1)
-Direct the user to `http://quant-open.hstong.com/api-docs/quick-start/openapi-sdk-download.html` and match their OS (`data.platform`):
-- **Windows (`win32`)**: `HSOpenAPIGateway` GUI installer (`.exe`) or CLI archive (`.zip`)
-- **macOS (`darwin`)**: `HSOpenAPIGateway` GUI disk image (`.dmg`)
-- **Linux (`linux`)**: `HSOpenAPIGateway` CLI archive (`.tar.gz`)
-
-### Step D — Generate `gateway-config.xml` & Sync CLI `config.toml` (`setup gateway-config`)
+### Step C — Generate `gateway-config.xml` & Sync CLI `config.toml` (`setup gateway-config`)
 ```bash
 # Generates ${XDG_CONFIG_HOME:-~/.config}/huasheng/gateway-config.xml (0600)
-# with mobile placeholder YOUR_MOBILE_NUMBER unless --mobile / --mobile-stdin is provided,
+# with mobile placeholder YOUR_MOBILE_NUMBER unless --mobile / --mobile-stdin / --mobile-prompt is provided,
 # and syncs host/ports/env into config.toml by default.
 huasheng --format json setup gateway-config \
   --country-code CHN \
-  --trade-source CHN \
+  --trade-source HKG \
   --env prod
 ```
-- Never ask the user to paste sensitive phone numbers in chat unless they explicitly choose to; leaving `--mobile` unset safely writes `YOUR_MOBILE_NUMBER` so the user edits `<mobile>` locally before launching Gateway (or fills it via GUI settings).
-- `--trade-source` supports `CHN` or `HKG`; `--env` supports `prod` (`https://openapi.hstong.com`) or `test` (`https://openapi-daily.hstong.com`).
+- Never ask the user to paste sensitive phone numbers in chat; leave `--mobile` unset when invoked by an AI agent so the user enters it locally via `--mobile-prompt`.
+- `--country-code` is the login mobile phone region (e.g. `CHN` for `+86`, `HKG` for `+852`); `--trade-source` selects the trade route (`HKG` for international/Hong Kong route, `CHN` for mainland route); `--env` supports `prod` (`https://openapi.hstong.com`) or `test` (`https://openapi-daily.hstong.com`).
+- Re-running with `--force` without any mobile flag preserves a previously configured real `<mobile>` value instead of resetting it to the placeholder.
 - Generated XML keeps `<disableSSLVerify>0</disableSSLVerify>` (TLS verification enabled) and auto-points `<privateKeyPath>` to `rsa_private_pkcs8.pem`.
 
-### Step E — Start `HSOpenAPIGateway` & Bind Device
-- For Gateway CLI: copy `gateway-config.xml` as `config.xml` into the Gateway directory (filling `<mobile>` if placeholder), run `HSOpenAPIGateway`, and complete one-time SMS device verification if prompted.
-- For Gateway GUI: import `rsa_private_pkcs8.pem` and login credentials in GUI settings, and confirm local HTTP `127.0.0.1:11111` / TCP `127.0.0.1:11112` listeners are running.
+### Step D — Auto-Download & Install `HSOpenAPIGateway` (`setup gateway-install`)
+```bash
+huasheng --format json setup gateway-install
+```
+- Automatically downloads the official `HSOpenAPIGateway` package for `sys.platform` into `${XDG_CONFIG_HOME:-~/.config}/huasheng/gateway/`:
+  - **Linux (`linux`)**: extracts `HSOpenAPIGateway` from the official `.tar.gz`, marks it `0755`, and symlinks `config.xml` → `../gateway-config.xml`.
+  - **Windows (`win32`)**: extracts `HSOpenAPIGateway.exe` from the official `.zip` and copies `gateway-config.xml` to `config.xml` (`0600`).
+  - **macOS (`darwin`)**: downloads the official GUI `.dmg` (`manual_install_required: true`); open it to install the GUI app and import `rsa_private_pkcs8.pem` and settings.
+- Supports `--archive <path>` for offline/pre-downloaded archives, `--dir <path>` for custom directories, and `--force` to re-download.
+
+### Step E — Enter Mobile Locally & Start `HSOpenAPIGateway` (`setup gateway-start`)
+Have the user run these commands in their own terminal (ideally inside `tmux new -s hsgw` or `screen` so Gateway stays running):
+```bash
+# 1. Enter login mobile number with hidden input (adjust --country-code / --trade-source as needed)
+huasheng setup gateway-config --force --country-code CHN --trade-source HKG --mobile-prompt
+
+# 2. Launch HSOpenAPIGateway interactively and complete one-time SMS device binding
+huasheng setup gateway-start
+```
+- `setup gateway-start` verifies that the binary and `config.xml` exist and refuses to launch if `<mobile>` is still `YOUR_MOBILE_NUMBER`.
+- For macOS GUI: open the installed `HSOpenAPIGateway` app, import `rsa_private_pkcs8.pem` and login credentials in GUI settings, and confirm local HTTP `127.0.0.1:11111` / TCP `127.0.0.1:11112` listeners are running.
 
 ### Step F — Terminal `TradeLogin` & Verify `doctor`
 Instruct the user to authenticate in their own terminal:

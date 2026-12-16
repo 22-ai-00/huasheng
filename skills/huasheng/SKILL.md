@@ -33,12 +33,12 @@ Even when a user only sends one sentence (e.g. "帮我查下华盛通持仓，�
 3. **Follow `data.stage` step by step (never skip ahead)**:
    - **`ready`**: Gateway is reachable and `TradeLogin` is active → execute the user's original query/trade request immediately.
    - **`need_trade_login`**: Gateway is reachable, session is not logged in → instruct the user to run `huasheng auth login` in their own local terminal (or set `HUASHENG_TRADE_PIN`), wait for confirmation, then re-run `huasheng --format json doctor`. **NEVER** ask the user to paste their Trade PIN in chat.
-   - **`need_gateway_start`**: Local config or RSA keys already exist, Gateway port is unreachable → ask the user to start `HSOpenAPIGateway` (or update host/ports via `huasheng config init` if running elsewhere), then re-run `huasheng --format json doctor`.
+   - **`need_gateway_start`**: Local config or RSA keys already exist, Gateway port is unreachable → if `data.checks.gateway_installed` is `false`, run `huasheng --format json setup gateway-install` automatically first; then instruct the user to fill their mobile number via `huasheng setup gateway-config --force --mobile-prompt` (if placeholder) and start Gateway via `huasheng setup gateway-start` in their own terminal (ideally inside `tmux`/`screen`, or update host/ports via `huasheng config init` if running elsewhere), then re-run `huasheng --format json doctor`.
    - **`need_gateway_setup`**: Nothing configured yet → walk the user interactively **one step at a time** (details in [`references/setup-and-auth.md`](references/setup-and-auth.md)):
      1. Confirm Huasheng account & OpenAPI permission approval (`data.official_links.guidelines`).
-     2. Run `huasheng --format json setup keygen`, share `public_key_path` / `public_key_pem` and `portal_url`, and ask the user to upload the public key in the Developer Portal.
-     3. Share the Gateway download link (`data.official_links.gateway_download`) matched to `data.platform`, and run `huasheng --format json setup gateway-config` to generate `gateway-config.xml` + sync `config.toml`.
-     4. Have the user place `gateway-config.xml` as `config.xml` for `HSOpenAPIGateway`, fill `<mobile>` if placeholder was used, start Gateway (complete SMS device binding if first run), and run `huasheng auth login` in terminal.
+     2. Run `huasheng --format json setup keygen`, share `public_key_path` / `public_key_pem` and `portal_url`, and ask the user to upload the public key and add this machine's **public egress IP** to the IP whitelist in the Developer Portal (recommend binding a static external IP on cloud VMs).
+     3. Run `huasheng --format json setup gateway-config` (use `--trade-source HKG` for international/Hong Kong trade routing, or `CHN` for mainland; `--country-code` is the login mobile phone region) to generate `gateway-config.xml` + sync `config.toml`, then run `huasheng --format json setup gateway-install` to automatically download `HSOpenAPIGateway` and link `config.xml`.
+     4. Have the user enter their login mobile locally via `huasheng setup gateway-config --force --country-code <CC> --trade-source <TS> --mobile-prompt` (NEVER ask for mobile or PIN in chat), launch `huasheng setup gateway-start` in their own terminal (ideally inside `tmux`/`screen`) to complete one-time SMS device binding, and run `huasheng auth login` in terminal.
      5. Re-run `huasheng --format json doctor` until `data.stage == "ready"`, then fulfill the user's original request.
 
 ---
@@ -61,6 +61,7 @@ Even when a user only sends one sentence (e.g. "帮我查下华盛通持仓，�
 ```bash
 # Install `huasheng` CLI standalone (works inside `npx skills add` directory)
 bash <this-skill-dir>/scripts/install.sh --cli-only
+bash <this-skill-dir>/scripts/install.sh --cli-only --with-gateway
 
 # Preview actions or override package source
 bash <this-skill-dir>/scripts/install.sh --dry-run
@@ -123,7 +124,7 @@ Read the relevant reference file **before** executing specialized commands. Do n
 
 | Trigger / Intent | Reference |
 |---|---|
-| First-time setup, `doctor`, `setup keygen`, `setup gateway-config`, `HSOpenAPIGateway` onboarding, `auth login/status/check/logout`, env vars, or exit code `3` (`1012`) | [`references/setup-and-auth.md`](references/setup-and-auth.md) |
+| First-time setup, `doctor`, `setup keygen`, `setup gateway-config`, `setup gateway-install`, `setup gateway-start`, `HSOpenAPIGateway` onboarding, `auth login/status/check/logout`, env vars, or exit code `3` (`1012`) | [`references/setup-and-auth.md`](references/setup-and-auth.md) |
 | Interpreting `--format json` envelopes, exit codes (`0`/`1`/`2`/`3`/`10`), handling `exit 10` (`confirmation_required`), `--confirm <TOKEN>`, or `AmbiguousOrderError` reconciliation | [`references/output-and-safety.md`](references/output-and-safety.md) |
 | Market data (`quote`, `depth`, `kline`, `intraday`, `ticks`, `broker`, `options`, `overnight-codes`), FX & account (`fx`, `assets`, `positions`, `portfolio`, `cash-flow`, `max-qty`, `margin`, `short-info`, `extended-support`), TCP streaming (`stream watch`), or read-only `raw` | [`references/market-and-account.md`](references/market-and-account.md) |
 | Equity/option/conditional orders (`order ...`), algo orders (`algo ...`), futures (`futures ...`), or mutating `raw` calls | [`references/trading-and-algo.md`](references/trading-and-algo.md) |

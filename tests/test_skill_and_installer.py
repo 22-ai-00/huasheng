@@ -112,10 +112,12 @@ def test_installer_help_and_dry_run_make_no_changes(tmp_path: Path) -> None:
     assert help_res.returncode == 0
     assert "--skill-only" in help_res.stdout
     assert "--custom-dir" in help_res.stdout
+    assert "--with-gateway" in help_res.stdout
 
-    dry_res = _run_installer(["--dry-run"], fake_home)
+    dry_res = _run_installer(["--dry-run", "--with-gateway"], fake_home)
     assert dry_res.returncode == 0
     assert "[dry-run]" in dry_res.stdout
+    assert "setup gateway-install" in dry_res.stdout
     assert list(fake_home.iterdir()) == []
 
 

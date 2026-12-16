@@ -12,6 +12,7 @@ CLI_ONLY=0
 TARGET="all"
 CUSTOM_DIR=""
 PACKAGE_SOURCE=""
+WITH_GATEWAY=0
 DRY_RUN=0
 
 usage() {
@@ -27,6 +28,7 @@ Options:
   --custom-dir <PATH>     Parent directory for custom target (required when --target custom)
   --source <PATH_OR_URL>  Python package path or git URL for CLI install
                           (default: local repo if pyproject.toml exists, else GitHub repo)
+  --with-gateway          Also download and install HSOpenAPIGateway via `huasheng setup gateway-install`
   --dry-run               Print planned actions and exit 0 without modifying the filesystem
   -h, --help              Show this help message and exit
 
@@ -86,6 +88,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --source=*)
       PACKAGE_SOURCE="${1#*=}"
+      shift
+      ;;
+    --with-gateway)
+      WITH_GATEWAY=1
       shift
       ;;
     --dry-run)
@@ -207,6 +213,19 @@ if [ "$SKILL_ONLY" -eq 0 ]; then
   if [ "$DRY_RUN" -eq 0 ] && ! command -v huasheng >/dev/null 2>&1; then
     echo "Note: 'huasheng' is not currently on PATH. Add \$HOME/.local/bin to your PATH, e.g.:"
     echo "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+  fi
+
+  if [ "$WITH_GATEWAY" -eq 1 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "[dry-run] huasheng --format json setup gateway-install"
+    elif command -v huasheng >/dev/null 2>&1; then
+      run_cmd huasheng --format json setup gateway-install
+    elif [ -x "${HOME}/.local/bin/huasheng" ]; then
+      run_cmd "${HOME}/.local/bin/huasheng" --format json setup gateway-install
+    else
+      echo "Error: 'huasheng' binary not found after CLI install; cannot run setup gateway-install." >&2
+      exit 1
+    fi
   fi
 fi
 
