@@ -93,6 +93,7 @@ class HuashengConfig(BaseModel):
     verify_push_signature: bool = Field(default=False)
     platform_public_key: str | None = Field(default=None)
     auto_subscribe: bool = Field(default=True)
+    auto_trade_login: bool = Field(default=True)
     max_price_deviation_pct: float = Field(default=DEFAULT_MAX_PRICE_DEVIATION_PCT, gt=0.0)
     config_file: Path | None = Field(default=None, exclude=True)
     state_dir: Path | None = Field(default=None, exclude=True)
@@ -173,6 +174,13 @@ class HuashengConfig(BaseModel):
                 os.environ["HUASHENG_AUTO_SUBSCRIBE"], "HUASHENG_AUTO_SUBSCRIBE"
             )
         if (
+            "HUASHENG_AUTO_TRADE_LOGIN" in os.environ
+            and os.environ["HUASHENG_AUTO_TRADE_LOGIN"].strip()
+        ):
+            env_map["auto_trade_login"] = _parse_bool(
+                os.environ["HUASHENG_AUTO_TRADE_LOGIN"], "HUASHENG_AUTO_TRADE_LOGIN"
+            )
+        if (
             "HUASHENG_MAX_PRICE_DEVIATION_PCT" in os.environ
             and os.environ["HUASHENG_MAX_PRICE_DEVIATION_PCT"].strip()
         ):
@@ -222,6 +230,7 @@ class HuashengConfig(BaseModel):
             "verify_push_signature",
             "platform_public_key",
             "auto_subscribe",
+            "auto_trade_login",
             "max_price_deviation_pct",
             "trade_pin",
         ]

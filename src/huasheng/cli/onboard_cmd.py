@@ -29,8 +29,9 @@ from huasheng.cli.setup_cmd import (
     write_gateway_config_file,
 )
 from huasheng.config import resolve_config_path
-from huasheng.constants import ExchangeType
+from huasheng.constants import ExchangeType, Routes
 from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError
+from huasheng.pin_store import has_saved_trade_pin, save_trade_pin
 
 
 def _check_ready_state(cli_ctx: CliContext) -> tuple[bool, bool, bool]:
@@ -40,7 +41,11 @@ def _check_ready_state(cli_ctx: CliContext) -> tuple[bool, bool, bool]:
         logged_in = False
         if health["http_reachable"]:
             try:
-                client.account.query_margin_fund_info(ExchangeType.K)
+                client.transport.post(
+                    Routes.TRADE_QUERY_MARGIN_FUND_INFO,
+                    {"exchangeType": ExchangeType.K.value},
+                    allow_auto_login=False,
+                )
                 logged_in = True
             except (AuthError, GatewayError, UpstreamError):
                 logged_in = False
@@ -330,6 +335,15 @@ def onboard_cmd(
                     try:
                         client.session.trade_login(pin)
                         logged_in = True
+                        already_saved, _ = has_saved_trade_pin(state_dir=client.config.state_dir)
+                        if not already_saved and typer.confirm(
+                            "Save Trade PIN encrypted locally for automatic silent relogin?",
+                            default=False,
+                        ):
+                            saved = save_trade_pin(pin, state_dir=client.config.state_dir)
+                            console.print(
+                                f"[green]Saved encrypted Trade PIN ({saved['backend']}).[/green]"
+                            )
                         break
                     except HuashengError as exc:
                         console.print(

@@ -141,6 +141,8 @@ Precedence order: **CLI flags > environment variables > `config.toml` > defaults
 | `HUASHENG_VERIFY_PUSH_SIG` | `false` | Verify `SHA1WithRSA` signature on TCP push frames |
 | `HUASHENG_PLATFORM_PUBLIC_KEY` | *(unset)* | Optional SPKI Base64/PEM override for push verification |
 | `HUASHENG_AUTO_SUBSCRIBE` | `true` | Auto-subscribe on high-level market queries |
+| `HUASHENG_AUTO_TRADE_LOGIN` | `true` | Auto-relogin on read-only `not_logged_in` when `HUASHENG_TRADE_PIN` or saved encrypted PIN is present |
+| `HUASHENG_PIN_STORE_BACKEND` | *(auto)* | Override PIN store backend: `encrypted_file`, `keyring`, or `disabled` |
 | `HUASHENG_MAX_PRICE_DEVIATION_PCT` | `10.0` | Default max limit-price deviation guard (%) |
 | `HUASHENG_NO_IP_DETECT` | `false` | Set `1`/`true` to skip public egress IPv4 detection in offline environments |
 | `HUASHENG_SYSTEMD_USER_DIR` | `${XDG_CONFIG_HOME:-~/.config}/systemd/user` | Custom directory for Linux user-level `systemd` unit installation |
@@ -151,7 +153,9 @@ Precedence order: **CLI flags > environment variables > `config.toml` > defaults
 
 ```bash
 huasheng --format json auth check      # Gateway HTTP/TCP reachability
-huasheng --format json auth status     # Gateway + TradeLogin session status
+huasheng --format json auth status     # Gateway + TradeLogin + saved-PIN status
+huasheng auth save-pin                 # Optional: verify & save encrypted PIN (OS keyring or AES-256-GCM 0600)
+huasheng --format json auth clear-pin  # Delete saved encrypted PIN
 printf '%s\n' "$HUASHENG_TRADE_PIN" | huasheng --format json auth login --pin-stdin
 huasheng --format json auth logout
 ```
@@ -159,5 +163,5 @@ huasheng --format json auth logout
 ### Non-Negotiable Security Rules
 
 - **Never** ask the user to type their Trade PIN in chat or pass a PIN on CLI argv (`--pin` does not exist).
-- **Never** read, print, or commit `rsa_private_pkcs8.pem`, `gateway-config.xml` (contains mobile / `rememberPasswordCache`), `.env`, or `confirm_hmac.key`.
-- Trade session lifetime follows your Huasheng App security setting; re-run `auth login` after Gateway restart or disconnect (`exit 3`, code `1012`).
+- **Never** read, print, or commit `rsa_private_pkcs8.pem`, `gateway-config.xml` (contains mobile / `rememberPasswordCache`), `pin.key`, `pin.enc`, `.env`, or `confirm_hmac.key`.
+- Automatic silent `TradeLogin` applies **only to read-only routes** (and `gateway start -d`); mutating trading routes (`MUTATION_ROUTES`) NEVER auto-login or auto-retry and still enforce the `exit 10` confirmation gate.

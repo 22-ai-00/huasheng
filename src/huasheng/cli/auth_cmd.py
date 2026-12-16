@@ -9,8 +9,14 @@ import typer
 
 from huasheng.cli.output import CliContext, run_cli_action
 from huasheng.config import HuashengConfig, resolve_config_path, resolve_state_dir
-from huasheng.constants import ExchangeType
+from huasheng.constants import ExchangeType, Routes
 from huasheng.errors import AuthError, GatewayError, UpstreamError, ValidationError
+from huasheng.pin_store import (
+    clear_trade_pin,
+    has_saved_trade_pin,
+    resolve_runtime_trade_pin,
+    save_trade_pin,
+)
 
 auth_app = typer.Typer(name="auth", help="Manage Gateway trade login session and health.")
 config_app = typer.Typer(name="config", help="Manage local Huasheng CLI configuration.")
@@ -27,6 +33,7 @@ _SETTABLE_CONFIG_KEYS = frozenset(
         "verify_push_signature",
         "platform_public_key",
         "auto_subscribe",
+        "auto_trade_login",
         "max_price_deviation_pct",
     }
 )
@@ -51,10 +58,17 @@ def auth_status(ctx: typer.Context) -> None:
     def _run(cli_ctx: CliContext) -> tuple[Any, str, bool, int | None]:
         with cli_ctx.create_client() as client:
             health = client.health_check()
+            pin_saved, pin_source = has_saved_trade_pin(state_dir=client.config.state_dir)
+            pin_meta = {
+                "pin_saved": pin_saved,
+                "pin_source": pin_source or ("env" if client.config.trade_pin else None),
+                "auto_trade_login": client.config.auto_trade_login,
+            }
             if not health["http_reachable"]:
                 return (
                     {
                         **health,
+                        **pin_meta,
                         "logged_in": False,
                         "reason": "gateway_unreachable",
                     },
@@ -63,10 +77,15 @@ def auth_status(ctx: typer.Context) -> None:
                     1,
                 )
             try:
-                client.account.query_margin_fund_info(ExchangeType.K)
+                client.transport.post(
+                    Routes.TRADE_QUERY_MARGIN_FUND_INFO,
+                    {"exchangeType": ExchangeType.K.value},
+                    allow_auto_login=False,
+                )
                 return (
                     {
                         **health,
+                        **pin_meta,
                         "logged_in": True,
                     },
                     client.config.env,
@@ -77,6 +96,7 @@ def auth_status(ctx: typer.Context) -> None:
                 return (
                     {
                         **health,
+                        **pin_meta,
                         "logged_in": False,
                         "code": exc.code,
                         "reason": exc.subtype,
@@ -90,6 +110,7 @@ def auth_status(ctx: typer.Context) -> None:
                 return (
                     {
                         **health,
+                        **pin_meta,
                         "logged_in": False,
                         "reason": exc.subtype,
                         "message": exc.message,
@@ -110,13 +131,25 @@ def auth_login(
         "--pin-stdin",
         help="Read trade PIN securely from stdin.",
     ),
+    save: bool = typer.Option(
+        False,
+        "--save",
+        help="Also save the verified Trade PIN encrypted locally for automatic relogin.",
+    ),
+    backend: str = typer.Option(
+        "auto",
+        "--backend",
+        help="PIN store backend when --save is set: auto, encrypted_file, or keyring.",
+    ),
 ) -> None:
     """Authenticate Gateway trade session (`POST /trade/TradeLogin`)."""
 
     def _run(cli_ctx: CliContext) -> tuple[Any, str, bool, int | None]:
         cfg = cli_ctx.load_config()
+        pin_source: str | None = None
         if pin_stdin:
             pin = sys.stdin.read().strip()
+            pin_source = "stdin"
             if not pin:
                 raise ValidationError(
                     "No trade PIN received on stdin",
@@ -126,24 +159,34 @@ def auth_login(
                         'printf \'%s\\n\' "$HUASHENG_TRADE_PIN" | huasheng auth login --pin-stdin'
                     ),
                 )
-        elif cfg.trade_pin:
-            pin = cfg.trade_pin
-        elif sys.stdin.isatty():
-            pin = typer.prompt("Trade PIN", hide_input=True)
-            if not pin:
-                raise ValidationError("Trade PIN cannot be empty", code="EMPTY_PIN")
         else:
-            raise ValidationError(
-                "Trade PIN is required for auth login",
-                code="MISSING_TRADE_PIN",
-                hint="Use --pin-stdin or set HUASHENG_TRADE_PIN",
-            )
+            runtime_pin, runtime_src = resolve_runtime_trade_pin(cfg)
+            if runtime_pin:
+                pin = runtime_pin
+                pin_source = runtime_src
+            elif sys.stdin.isatty():
+                pin = str(typer.prompt("Trade PIN", hide_input=True, err=True)).strip()
+                pin_source = "prompt"
+                if not pin:
+                    raise ValidationError("Trade PIN cannot be empty", code="EMPTY_PIN")
+            else:
+                raise ValidationError(
+                    "Trade PIN is required for auth login",
+                    code="MISSING_TRADE_PIN",
+                    hint="Use --pin-stdin, `huasheng auth save-pin`, or set HUASHENG_TRADE_PIN",
+                )
 
         with cli_ctx.create_client() as client:
             res = client.session.trade_login(pin)
+            saved_info: dict[str, Any] | None = None
+            if save and res.success:
+                saved_info = save_trade_pin(pin, state_dir=cfg.state_dir, backend=backend)
+            pin_saved_flag, _ = has_saved_trade_pin(state_dir=cfg.state_dir)
             return (
                 {
                     "logged_in": res.success,
+                    "pin_source": pin_source,
+                    "pin_saved": bool(saved_info["saved"]) if saved_info else pin_saved_flag,
                     "env": client.config.env,
                     "host": client.config.host,
                     "http_port": client.config.http_port,
@@ -154,6 +197,101 @@ def auth_login(
             )
 
     run_cli_action(ctx, "auth login", _run)
+
+
+@auth_app.command("save-pin")
+def auth_save_pin(
+    ctx: typer.Context,
+    pin_stdin: bool = typer.Option(
+        False,
+        "--pin-stdin",
+        help="Read trade PIN securely from stdin.",
+    ),
+    backend: str = typer.Option(
+        "auto",
+        "--backend",
+        help="Storage backend: auto (OS keyring if available, else AES-256-GCM 0600 file), "
+        "encrypted_file, or keyring.",
+    ),
+    verify: bool = typer.Option(
+        True,
+        "--verify/--no-verify",
+        help="Verify PIN against running Gateway (`TradeLogin`) before saving.",
+    ),
+) -> None:
+    """Encrypt and store Trade PIN locally for automatic silent relogin on read-only queries."""
+
+    def _run(cli_ctx: CliContext) -> tuple[Any, str, bool, int | None]:
+        cfg = cli_ctx.load_config()
+        if pin_stdin:
+            pin = sys.stdin.read().strip()
+            if not pin:
+                raise ValidationError(
+                    "No trade PIN received on stdin",
+                    code="MISSING_TRADE_PIN",
+                    hint="Pipe PIN via stdin to `huasheng auth save-pin --pin-stdin`.",
+                )
+        elif sys.stdin.isatty():
+            pin = str(
+                typer.prompt(
+                    "Trade PIN (will be encrypted locally)",
+                    default="",
+                    show_default=False,
+                    hide_input=True,
+                    err=True,
+                )
+            ).strip()
+            if not pin:
+                raise ValidationError("Trade PIN cannot be empty", code="EMPTY_PIN")
+        else:
+            raise ValidationError(
+                "Interactive terminal or --pin-stdin is required for `auth save-pin`",
+                code="MISSING_TRADE_PIN",
+                hint="Run `huasheng auth save-pin` in your own terminal (or use --pin-stdin).",
+            )
+
+        logged_in = False
+        if verify:
+            with cli_ctx.create_client() as client:
+                health = client.health_check()
+                if not health["http_reachable"]:
+                    raise GatewayError(
+                        "Gateway is not reachable; cannot verify Trade PIN before saving",
+                        code="GATEWAY_UNREACHABLE",
+                        hint="Start Gateway first (`huasheng gateway start -d`) or pass "
+                        "`--no-verify` to save offline.",
+                    )
+                res = client.session.trade_login(pin)
+                logged_in = res.success
+
+        saved_info = save_trade_pin(pin, state_dir=cfg.state_dir, backend=backend)
+        return (
+            {
+                "saved": saved_info["saved"],
+                "backend": saved_info["backend"],
+                "path": saved_info["path"],
+                "verified": verify,
+                "logged_in": logged_in,
+                "auto_trade_login": cfg.auto_trade_login,
+            },
+            cfg.env,
+            False,
+            1,
+        )
+
+    run_cli_action(ctx, "auth save-pin", _run)
+
+
+@auth_app.command("clear-pin")
+def auth_clear_pin(ctx: typer.Context) -> None:
+    """Delete locally saved encrypted Trade PIN (file and/or OS keyring)."""
+
+    def _run(cli_ctx: CliContext) -> tuple[Any, str, bool, int | None]:
+        cfg = cli_ctx.load_config()
+        res = clear_trade_pin(state_dir=cfg.state_dir)
+        return res, cfg.env, False, 1
+
+    run_cli_action(ctx, "auth clear-pin", _run)
 
 
 @auth_app.command("logout")
@@ -265,7 +403,7 @@ def _coerce_config_value(key: str, raw_val: str) -> Any:
             raise ValidationError(
                 f"Key '{key}' requires a numeric value", code="INVALID_VALUE"
             ) from exc
-    if key in ("verify_push_signature", "auto_subscribe"):
+    if key in ("verify_push_signature", "auto_subscribe", "auto_trade_login"):
         lowered = raw_val.strip().lower()
         if lowered in ("true", "1", "yes", "on"):
             return True

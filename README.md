@@ -57,13 +57,15 @@
    huasheng onboard
    ```
    向导会自动完成：生成 RSA 密钥 + 探测公网出口 IP → 提示你贴到华盛开发者后台 → 隐藏输入登录手机号（默认国际/香港交易源 `HKG` + 开启 `rememberPassword=1`）→ 自动下载安装 `HSOpenAPIGateway`（Linux / Windows 全自动解压运行，macOS 自动下载 `.dmg` 引导 GUI 安装）→ 引导完成首次短信设备绑定 → 交易密码登录并验收。
-3. **日常网关守护管理**：
+3. **日常网关守护与免重复输入交易密码**：
    ```bash
    huasheng gateway start -d         # 首次绑定后，后台一键拉起网关（支持 systemd / tmux / nohup）
    huasheng gateway status           # 查看网关运行状态、端口连通与交易登录状态
    huasheng gateway logs -n 50       # 查看脱敏后的网关日志
    huasheng gateway stop             # 优雅停止托管的后台网关
    huasheng gateway service-install  # Linux 一键安装用户级 systemd 自启服务（无需 sudo）
+   huasheng auth save-pin            # 可选：本地加密保存交易密码（钥匙串/AES-256-GCM 0600），只读查询自动续登
+   huasheng auth clear-pin           # 随时清除已保存的加密交易密码
    ```
 
 <details>

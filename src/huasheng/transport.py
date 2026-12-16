@@ -16,9 +16,10 @@ from huasheng.constants import (
     MUTATION_ROUTES,
     TRANSIENT_STATUS_CODES,
     VALIDATION_STATUS_CODES,
+    Routes,
     StatusCode,
 )
-from huasheng.crypto import redact_secrets
+from huasheng.crypto import encrypt_trade_pin, redact_secrets
 from huasheng.errors import (
     AmbiguousOrderError,
     AuthError,
@@ -27,6 +28,7 @@ from huasheng.errors import (
     UpstreamError,
     ValidationError,
 )
+from huasheng.pin_store import resolve_runtime_trade_pin
 
 _CODE_RE = re.compile(r"\b(20033|4000[12]|10[01]\d|0000)\b")
 
@@ -214,12 +216,77 @@ class GatewayTransport:
             details={"route": route, "params": safe_params, "error": str(exc)},
         )
 
+    def _perform_auto_trade_login(self, pin: str, timeout: float) -> None:
+        client = self._get_client()
+        wire_password = encrypt_trade_pin(pin, self.config.trade_aes_key)
+        body = self._build_body({"password": wire_password}, timeout)
+        try:
+            response = client.post(
+                Routes.TRADE_LOGIN,
+                json=body,
+                timeout=httpx.Timeout(timeout),
+            )
+        except httpx.RequestError as exc:
+            raise AuthError(
+                f"Automatic TradeLogin failed due to gateway error: {exc}",
+                code="AUTO_LOGIN_FAILED",
+                subtype="auto_login_failed",
+                hint="Verify HSOpenAPIGateway is running or run `huasheng auth login`.",
+                details={"route": Routes.TRADE_LOGIN},
+            ) from exc
+        payload = self._parse_response(response, route=Routes.TRADE_LOGIN)
+        if payload.get("ok") is not True:
+            err_text = str(payload.get("err") or "TradeLogin failed")
+            raise AuthError(
+                f"Automatic TradeLogin with saved PIN failed: {err_text}",
+                code="AUTO_LOGIN_FAILED",
+                subtype="auto_login_failed",
+                hint=(
+                    "Run `huasheng auth save-pin` to update or "
+                    "`huasheng auth clear-pin` to remove the saved PIN."
+                ),
+                details={"route": Routes.TRADE_LOGIN},
+            )
+
+    async def _aperform_auto_trade_login(self, pin: str, timeout: float) -> None:
+        client = self._get_async_client()
+        wire_password = encrypt_trade_pin(pin, self.config.trade_aes_key)
+        body = self._build_body({"password": wire_password}, timeout)
+        try:
+            response = await client.post(
+                Routes.TRADE_LOGIN,
+                json=body,
+                timeout=httpx.Timeout(timeout),
+            )
+        except httpx.RequestError as exc:
+            raise AuthError(
+                f"Automatic TradeLogin failed due to gateway error: {exc}",
+                code="AUTO_LOGIN_FAILED",
+                subtype="auto_login_failed",
+                hint="Verify HSOpenAPIGateway is running or run `huasheng auth login`.",
+                details={"route": Routes.TRADE_LOGIN},
+            ) from exc
+        payload = self._parse_response(response, route=Routes.TRADE_LOGIN)
+        if payload.get("ok") is not True:
+            err_text = str(payload.get("err") or "TradeLogin failed")
+            raise AuthError(
+                f"Automatic TradeLogin with saved PIN failed: {err_text}",
+                code="AUTO_LOGIN_FAILED",
+                subtype="auto_login_failed",
+                hint=(
+                    "Run `huasheng auth save-pin` to update or "
+                    "`huasheng auth clear-pin` to remove the saved PIN."
+                ),
+                details={"route": Routes.TRADE_LOGIN},
+            )
+
     def post_raw(
         self,
         route: str,
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        allow_auto_login: bool = True,
     ) -> dict[str, Any]:
         """Send synchronous POST RPC and return raw `{"ok", "err", "data"}` envelope."""
         norm_route = normalize_route(route)
@@ -229,8 +296,11 @@ class GatewayTransport:
         max_attempts = 1 if mutation else 1 + max(0, self.config.read_retries)
 
         client = self._get_client()
+        attempt = 0
+        auto_login_attempted = False
 
-        for attempt in range(1, max_attempts + 1):
+        while attempt < max_attempts:
+            attempt += 1
             try:
                 response = client.post(
                     norm_route,
@@ -273,7 +343,24 @@ class GatewayTransport:
                     time.sleep(min(0.5, self._retry_backoff * attempt))
                 continue
 
-            raise map_upstream_error(err_text, route=norm_route)
+            mapped = map_upstream_error(err_text, route=norm_route)
+            if (
+                not mutation
+                and allow_auto_login
+                and not auto_login_attempted
+                and self.config.auto_trade_login
+                and norm_route not in (Routes.TRADE_LOGIN, Routes.TRADE_LOGOUT)
+                and isinstance(mapped, AuthError)
+                and mapped.subtype == "not_logged_in"
+            ):
+                pin, _src = resolve_runtime_trade_pin(self.config)
+                if pin:
+                    auto_login_attempted = True
+                    self._perform_auto_trade_login(pin, eff_timeout)
+                    attempt -= 1
+                    continue
+
+            raise mapped
 
         raise GatewayError(f"Exhausted retries for {norm_route}", details={"route": norm_route})
 
@@ -283,9 +370,15 @@ class GatewayTransport:
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        allow_auto_login: bool = True,
     ) -> Any:
         """Send synchronous POST RPC and return unwrapped `payload['data']` (or `{}`)."""
-        raw = self.post_raw(route, params, timeout=timeout)
+        raw = self.post_raw(
+            route,
+            params,
+            timeout=timeout,
+            allow_auto_login=allow_auto_login,
+        )
         data = raw.get("data")
         return {} if data is None else data
 
@@ -295,6 +388,7 @@ class GatewayTransport:
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        allow_auto_login: bool = True,
     ) -> dict[str, Any]:
         """Send asynchronous POST RPC and return raw `{"ok", "err", "data"}` envelope."""
         norm_route = normalize_route(route)
@@ -304,8 +398,11 @@ class GatewayTransport:
         max_attempts = 1 if mutation else 1 + max(0, self.config.read_retries)
 
         client = self._get_async_client()
+        attempt = 0
+        auto_login_attempted = False
 
-        for attempt in range(1, max_attempts + 1):
+        while attempt < max_attempts:
+            attempt += 1
             try:
                 response = await client.post(
                     norm_route,
@@ -348,7 +445,24 @@ class GatewayTransport:
                     await asyncio.sleep(min(0.5, self._retry_backoff * attempt))
                 continue
 
-            raise map_upstream_error(err_text, route=norm_route)
+            mapped = map_upstream_error(err_text, route=norm_route)
+            if (
+                not mutation
+                and allow_auto_login
+                and not auto_login_attempted
+                and self.config.auto_trade_login
+                and norm_route not in (Routes.TRADE_LOGIN, Routes.TRADE_LOGOUT)
+                and isinstance(mapped, AuthError)
+                and mapped.subtype == "not_logged_in"
+            ):
+                pin, _src = resolve_runtime_trade_pin(self.config)
+                if pin:
+                    auto_login_attempted = True
+                    await self._aperform_auto_trade_login(pin, eff_timeout)
+                    attempt -= 1
+                    continue
+
+            raise mapped
 
         raise GatewayError(f"Exhausted retries for {norm_route}", details={"route": norm_route})
 
@@ -358,9 +472,15 @@ class GatewayTransport:
         params: dict[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        allow_auto_login: bool = True,
     ) -> Any:
         """Send asynchronous POST RPC and return unwrapped `payload['data']` (or `{}`)."""
-        raw = await self.apost_raw(route, params, timeout=timeout)
+        raw = await self.apost_raw(
+            route,
+            params,
+            timeout=timeout,
+            allow_auto_login=allow_auto_login,
+        )
         data = raw.get("data")
         return {} if data is None else data
 

@@ -8,6 +8,7 @@ from huasheng.constants import Routes
 from huasheng.crypto import encrypt_trade_pin
 from huasheng.errors import ValidationError
 from huasheng.models.common import SuccessResult
+from huasheng.pin_store import resolve_runtime_trade_pin
 from huasheng.transport import GatewayTransport
 
 
@@ -33,12 +34,15 @@ class SessionAPI(BaseAPI):
         Plaintext PINs are encrypted via AES-128-ECB + PKCS7 using `config.trade_aes_key`
         unless `is_encrypted=True`.
         """
-        pin = self._config.trade_pin if password is None else password
+        if password is None:
+            pin, _src = resolve_runtime_trade_pin(self._config)
+        else:
+            pin = password
         if not pin:
             raise ValidationError(
                 "Trade PIN is required for trade_login",
                 code="MISSING_TRADE_PIN",
-                hint="Pass password or configure HUASHENG_TRADE_PIN",
+                hint="Pass password, run `huasheng auth save-pin`, or set HUASHENG_TRADE_PIN",
             )
         wire_password = (
             pin if is_encrypted else encrypt_trade_pin(pin, self._config.trade_aes_key)

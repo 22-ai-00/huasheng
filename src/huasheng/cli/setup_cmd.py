@@ -23,9 +23,10 @@ import typer
 from huasheng import __version__
 from huasheng.cli.output import CliContext, emit_error, get_cli_context, run_cli_action
 from huasheng.config import HuashengConfig, resolve_config_path
-from huasheng.constants import ExchangeType
+from huasheng.constants import ExchangeType, Routes
 from huasheng.crypto import generate_rsa_1024_pkcs8_keypair
 from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError, ValidationError
+from huasheng.pin_store import has_saved_trade_pin
 
 OFFICIAL_DOCS_URL = "http://quant-open.hstong.com/api-docs/"
 OFFICIAL_GUIDELINES_URL = "http://quant-open.hstong.com/api-docs/introduction/guidelines.html"
@@ -1046,7 +1047,11 @@ def doctor_cmd(
             health = client.health_check()
             if health["http_reachable"]:
                 try:
-                    client.account.query_margin_fund_info(ExchangeType.K)
+                    client.transport.post(
+                        Routes.TRADE_QUERY_MARGIN_FUND_INFO,
+                        {"exchangeType": ExchangeType.K.value},
+                        allow_auto_login=False,
+                    )
                     logged_in = True
                 except (AuthError, GatewayError, UpstreamError) as exc:
                     auth_reason = exc.subtype
@@ -1060,6 +1065,7 @@ def doctor_cmd(
         else:
             stage = "need_gateway_setup"
 
+        pin_saved, pin_source = has_saved_trade_pin(state_dir=cfg.state_dir)
         checks: dict[str, Any] = {
             "config_path": str(cfg_path),
             "config_exists": config_exists,
@@ -1073,6 +1079,9 @@ def doctor_cmd(
             "mobile_configured": mobile_configured,
             "remember_password": remember_password,
             "password_cached": password_cached,
+            "pin_saved": pin_saved,
+            "pin_source": pin_source or ("env" if cfg.trade_pin else None),
+            "auto_trade_login": cfg.auto_trade_login,
             "gateway_install_dir": str(gw_install_dir),
             "gateway_binary_path": str(gw_binary_path),
             "gateway_installed": gateway_installed,

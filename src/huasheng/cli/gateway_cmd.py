@@ -28,8 +28,9 @@ from huasheng.cli.setup_cmd import (
     _read_gateway_xml_fields,
 )
 from huasheng.config import resolve_config_path, resolve_state_dir
-from huasheng.constants import ExchangeType
+from huasheng.constants import ExchangeType, Routes
 from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError, ValidationError
+from huasheng.pin_store import has_saved_trade_pin, resolve_runtime_trade_pin
 
 DEFAULT_TMUX_SESSION = "huasheng-gateway"
 SYSTEMD_UNIT_NAME = "huasheng-gateway.service"
@@ -223,6 +224,20 @@ def start_gateway_background(
         env_name = client.config.env
         initial_health = client.health_check()
         if initial_health["http_reachable"]:
+            trade_logged_in = False
+            try:
+                client.transport.post(
+                    Routes.TRADE_QUERY_MARGIN_FUND_INFO,
+                    {"exchangeType": ExchangeType.K.value},
+                    allow_auto_login=False,
+                )
+                trade_logged_in = True
+            except (AuthError, GatewayError, UpstreamError):
+                if client.config.auto_trade_login:
+                    pin, _src = resolve_runtime_trade_pin(client.config)
+                    if pin:
+                        with contextlib.suppress(HuashengError):
+                            trade_logged_in = client.session.trade_login(pin).success
             return (
                 {
                     "started": False,
@@ -232,8 +247,13 @@ def start_gateway_background(
                     "pid": _read_pid_file(),
                     "http_reachable": True,
                     "tcp_reachable": initial_health["tcp_reachable"],
+                    "trade_logged_in": trade_logged_in,
                     "attach_command": None,
-                    "next_step": "Run `huasheng auth login` if TradeLogin is not active yet.",
+                    "next_step": (
+                        "Gateway and TradeLogin are ready."
+                        if trade_logged_in
+                        else "Run `huasheng auth login` if TradeLogin is not active yet."
+                    ),
                 },
                 env_name,
             )
@@ -378,14 +398,22 @@ def start_gateway_background(
     )
     deadline = time.monotonic() + poll_budget
     health = {"http_reachable": False, "tcp_reachable": False}
+    trade_logged_in = False
     with cli_ctx.create_client() as client:
         while True:
             health = client.health_check()
             if health["http_reachable"] or time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
+        if health["http_reachable"] and client.config.auto_trade_login:
+            pin, _src = resolve_runtime_trade_pin(client.config)
+            if pin:
+                with contextlib.suppress(HuashengError):
+                    trade_logged_in = client.session.trade_login(pin).success
 
-    if health["http_reachable"]:
+    if health["http_reachable"] and trade_logged_in:
+        next_step = "Gateway is reachable and TradeLogin succeeded automatically."
+    elif health["http_reachable"]:
         next_step = "Gateway is reachable. Run `huasheng auth login` in your terminal."
     elif attach_command:
         next_step = (
@@ -406,6 +434,7 @@ def start_gateway_background(
             "pid": launched_pid,
             "http_reachable": health["http_reachable"],
             "tcp_reachable": health["tcp_reachable"],
+            "trade_logged_in": trade_logged_in,
             "attach_command": attach_command,
             "next_step": next_step,
         },
@@ -527,11 +556,16 @@ def gateway_status(
             health = client.health_check()
             if health["http_reachable"]:
                 try:
-                    client.account.query_margin_fund_info(ExchangeType.K)
+                    client.transport.post(
+                        Routes.TRADE_QUERY_MARGIN_FUND_INFO,
+                        {"exchangeType": ExchangeType.K.value},
+                        allow_auto_login=False,
+                    )
                     logged_in = True
                 except (AuthError, GatewayError, UpstreamError) as exc:
                     auth_reason = exc.subtype
 
+        pin_saved, pin_source = has_saved_trade_pin(state_dir=cfg.state_dir)
         payload: dict[str, Any] = {
             "install_dir": str(target_dir),
             "binary_path": str(binary_path),
@@ -541,6 +575,9 @@ def gateway_status(
             "mobile_configured": mobile_configured,
             "remember_password": remember_password,
             "password_cached": password_cached,
+            "pin_saved": pin_saved,
+            "pin_source": pin_source or ("env" if cfg.trade_pin else None),
+            "auto_trade_login": cfg.auto_trade_login,
             "tmux_session": session_name,
             "tmux_running": tmux_running,
             "systemd_unit_path": str(unit_path),

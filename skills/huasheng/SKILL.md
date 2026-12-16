@@ -32,7 +32,7 @@ Even when a user only sends one sentence (e.g. "帮我查下华盛通持仓，�
    ```
 3. **Follow `data.stage` step by step (never skip ahead)**:
    - **`ready`**: Gateway is reachable and `TradeLogin` is active → execute the user's original query/trade request immediately.
-   - **`need_trade_login`**: Gateway is reachable, session is not logged in → instruct the user to run `huasheng auth login` in their own local terminal (or set `HUASHENG_TRADE_PIN`), wait for confirmation, then re-run `huasheng --format json doctor`. **NEVER** ask the user to paste their Trade PIN in chat.
+   - **`need_trade_login`**: Gateway is reachable, session is not logged in → if `data.checks.pin_saved` is `true` and `data.checks.auto_trade_login` is `true`, read-only queries (`quote`, `portfolio`, `positions`, `assets`) will auto-relogin silently (or run `huasheng --format json auth login`); otherwise instruct the user to run `huasheng auth login` (or `huasheng auth save-pin` to store encrypted locally for future silent relogin) in their own local terminal, wait for confirmation, then re-run `huasheng --format json doctor`. **NEVER** ask the user to paste their Trade PIN in chat.
    - **`need_gateway_start`**: Local config or RSA keys already exist, Gateway port is unreachable → if `data.checks.gateway_installed` is `false`, run `huasheng --format json setup gateway-install` automatically first; if `data.checks.password_cached` is `true`, you may run `huasheng --format json gateway start -d` or ask the user to run `huasheng gateway start -d`; otherwise instruct the user to run `huasheng onboard` in their own terminal (enters mobile securely, launches Gateway in `tmux` for one-time SMS device binding, and completes `auth login`), then re-run `huasheng --format json doctor`.
    - **`need_gateway_setup`**: Nothing configured yet → do **one-shot automated prep** first (details in [`references/setup-and-auth.md`](references/setup-and-auth.md)):
      1. Run `huasheng --format json setup bootstrap --trade-source HKG` (in a single call this runs `setup keygen`, auto-detects this machine's public egress IPv4, runs `setup gateway-config` with default international/HK route `HKG` + `rememberPassword=1`, downloads `HSOpenAPIGateway`, and symlinks `config.xml`).
@@ -100,7 +100,9 @@ huasheng --format json gateway status                  # Installed binary, cache
 huasheng --format json gateway start -d                # Background start (systemd / tmux / nohup)
 huasheng --format json gateway logs -n 50              # Trailing sanitized Gateway logs
 huasheng --format json auth check                      # Gateway reachability (HTTP/TCP)
-huasheng --format json auth status                     # Login session status (never prints PIN/keys)
+huasheng --format json auth status                     # Login session & saved-PIN status (never prints PIN)
+huasheng auth save-pin                                 # Optional: store encrypted PIN locally (user terminal)
+huasheng --format json auth clear-pin                  # Remove locally stored encrypted PIN
 huasheng --format json config show                     # Effective config with secrets redacted
 
 # 2. Market Analysis
