@@ -1,7 +1,7 @@
 interface:
   display_name: "Huasheng (华盛通)"
   short_description: "Onboard, check auth readiness, query market data/portfolios, and safely execute HK/US/CN/Futures trades via Huasheng OpenAPI Gateway."
-  default_prompt: "Use the huasheng skill and CLI (--format json): run `huasheng --format json doctor` first to guide onboarding/authorization step by step if not ready (never ask for Trade PIN in chat), then query quotes or portfolio holdings, preview orders with --dry-run, and enforce exit-10 user confirmation before any live order mutation."
+  default_prompt: "Use the huasheng skill and CLI (--format json): run `huasheng --format json doctor` first; if not configured, run `huasheng --format json setup bootstrap --trade-source HKG` in one call and give the user their public key, detected public egress IP, and `huasheng onboard` (never ask for mobile, login password, or Trade PIN in chat); once ready, query quotes or portfolio holdings, preview orders with --dry-run, and enforce exit-10 user confirmation before any live order mutation."
 
 dependencies:
   tools:

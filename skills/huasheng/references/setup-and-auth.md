@@ -92,8 +92,8 @@ huasheng --format json setup gateway-install
   - **macOS (`darwin`)**: downloads the official GUI `.dmg` (`manual_install_required: true`); open it to install the GUI app and import `rsa_private_pkcs8.pem` and settings.
 - Supports `--archive <path>` for offline/pre-downloaded archives, `--dir <path>` for custom directories, and `--force` to re-download.
 
-### Step E — Enter Mobile Locally & Start `HSOpenAPIGateway` (`setup gateway-start`)
-Have the user run these commands in their own terminal (ideally inside `tmux new -s hsgw` or `screen` so Gateway stays running):
+### Step E — Enter Mobile Locally & Start `HSOpenAPIGateway` (`huasheng onboard` / `gateway start`)
+For everyday use, prefer the guided `huasheng onboard` wizard or `huasheng gateway start [-d]`. For manual step-by-step control in your own terminal (ideally inside `tmux new -s hsgw` or `screen` so Gateway stays running):
 ```bash
 # 1. Enter login mobile number with hidden input (adjust --country-code / --trade-source as needed)
 huasheng setup gateway-config --force --country-code CHN --trade-source HKG --mobile-prompt
@@ -142,6 +142,8 @@ Precedence order: **CLI flags > environment variables > `config.toml` > defaults
 | `HUASHENG_PLATFORM_PUBLIC_KEY` | *(unset)* | Optional SPKI Base64/PEM override for push verification |
 | `HUASHENG_AUTO_SUBSCRIBE` | `true` | Auto-subscribe on high-level market queries |
 | `HUASHENG_MAX_PRICE_DEVIATION_PCT` | `10.0` | Default max limit-price deviation guard (%) |
+| `HUASHENG_NO_IP_DETECT` | `false` | Set `1`/`true` to skip public egress IPv4 detection in offline environments |
+| `HUASHENG_SYSTEMD_USER_DIR` | `${XDG_CONFIG_HOME:-~/.config}/systemd/user` | Custom directory for Linux user-level `systemd` unit installation |
 
 ---
 
@@ -157,5 +159,5 @@ huasheng --format json auth logout
 ### Non-Negotiable Security Rules
 
 - **Never** ask the user to type their Trade PIN in chat or pass a PIN on CLI argv (`--pin` does not exist).
-- **Never** read, print, or commit `rsa_private_pkcs8.pem`, `.env`, or `confirm_hmac.key`.
+- **Never** read, print, or commit `rsa_private_pkcs8.pem`, `gateway-config.xml` (contains mobile / `rememberPasswordCache`), `.env`, or `confirm_hmac.key`.
 - Trade session lifetime follows your Huasheng App security setting; re-run `auth login` after Gateway restart or disconnect (`exit 3`, code `1012`).

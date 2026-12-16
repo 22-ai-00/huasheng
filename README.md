@@ -56,7 +56,7 @@
    ```bash
    huasheng onboard
    ```
-   向导会自动完成：生成 RSA 密钥 + 探测公网出口 IP → 提示你贴到华盛开发者后台 → 隐藏输入登录手机号（默认国际/香港交易源 `HKG` + 开启 `rememberPassword=1`）→ 自动下载安装 `HSOpenAPIGateway` → 引导完成首次短信设备绑定 → 交易密码登录并验收。
+   向导会自动完成：生成 RSA 密钥 + 探测公网出口 IP → 提示你贴到华盛开发者后台 → 隐藏输入登录手机号（默认国际/香港交易源 `HKG` + 开启 `rememberPassword=1`）→ 自动下载安装 `HSOpenAPIGateway`（Linux / Windows 全自动解压运行，macOS 自动下载 `.dmg` 引导 GUI 安装）→ 引导完成首次短信设备绑定 → 交易密码登录并验收。
 3. **日常网关守护管理**：
    ```bash
    huasheng gateway start -d         # 首次绑定后，后台一键拉起网关（支持 systemd / tmux / nohup）
@@ -65,6 +65,18 @@
    huasheng gateway stop             # 优雅停止托管的后台网关
    huasheng gateway service-install  # Linux 一键安装用户级 systemd 自启服务（无需 sudo）
    ```
+
+<details>
+<summary>常见问题（IP 白名单 / 国际源 HKG / 短信免重复验证）</summary>
+
+1. **IP 白名单填什么？**
+   填**运行 `HSOpenAPIGateway` 那台机器的公网出口 IPv4**。`huasheng onboard`、`huasheng setup bootstrap`、`huasheng doctor --detect-ip` 均会自动探测并打印；云服务器建议在云控制台绑定**静态外部 IP**，避免关机重启后 IP 变化导致鉴权失败。**不要**填 `127.0.0.1` 或 `192.168.x.x` / `10.x.x.x` 等内网地址。
+2. **`--trade-source`（交易源）与 `--country-code`（手机号区号）怎么选？**
+   两者相互独立：`--trade-source` 决定交易网关路由，国际/港美股交易走 **`HKG`**（已设为默认；内地源传 `CHN`）；`--country-code` 是你注册华盛通账号的手机号归属区号（中国大陆 `+86` 为 `CHN`，中国香港 `+852` 为 `HKG`）。
+3. **每次重启都要重新收短信验证码吗？**
+   不用。默认开启 `<rememberPassword>1</rememberPassword>`，首次在 `huasheng onboard` 中完成一次短信设备绑定后，后续重启直接执行 `huasheng gateway start -d`（Linux 也可执行 `huasheng gateway service-install` 设为开机自启）+ `huasheng auth login` 即可恢复。
+
+</details>
 
 ---
 
@@ -91,8 +103,9 @@ with HuashengClient() as client:
     )
 ```
 
-全量离线校验（内置 HTTP + TCP Protobuf 仿真网关，无需实盘账号）：
+从本地源码安装/重装与全量离线校验（内置 HTTP + TCP Protobuf 仿真网关，无需实盘账号）：
 ```bash
+uv tool install --reinstall .
 uv sync --dev && uv run ruff check src tests && uv run mypy src && uv run pytest -q
 ```
 

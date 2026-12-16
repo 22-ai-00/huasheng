@@ -1,7 +1,7 @@
 ---
 name: huasheng
 version: 0.1.0
-description: "Query live market data, manage accounts/portfolios, stream real-time quotes/fills, guide first-time onboarding/authorization, and safely execute HK/US/SH/SZ stock, US option, algo, and futures trades via Huasheng (华盛通 / Valuable Capital) OpenAPI Gateway. TRIGGER on: (1) any request to set up, install, onboard, configure, diagnose, or authorize Huasheng/华盛通/hstong (配置/授权/接入/安装华盛通, huasheng setup/doctor/auth); (2) any Huasheng/华盛通/hstong account, portfolio, cash, margin, or order request; (3) HK/US/CN stock, US option, or futures quotes, order book depth, K-line, ticks, broker queue, or overnight codes (e.g., 700.HK, AAPL.US, BRK.B.US, 600519.SH, 000001.SZ, HSI2506.HK, MNQ2506); (4) placing, modifying, cancelling, or reconciling equity, option, conditional, algo, or futures orders via the `huasheng` CLI."
+description: "Query live market data, manage accounts/portfolios, stream real-time quotes/fills, guide first-time onboarding/authorization, and safely execute HK/US/SH/SZ stock, US option, algo, and futures trades via Huasheng (华盛通 / Valuable Capital) OpenAPI Gateway. TRIGGER on: (1) any request to set up, install, onboard, configure, diagnose, or authorize Huasheng/华盛通/hstong (配置/授权/接入/安装华盛通, huasheng onboard/setup/gateway/doctor/auth); (2) any Huasheng/华盛通/hstong account, portfolio, cash, margin, or order request; (3) HK/US/CN stock, US option, or futures quotes, order book depth, K-line, ticks, broker queue, or overnight codes (e.g., 700.HK, AAPL.US, BRK.B.US, 600519.SH, 000001.SZ, HSI2506.HK, MNQ2506); (4) placing, modifying, cancelling, or reconciling equity, option, conditional, algo, or futures orders via the `huasheng` CLI."
 metadata:
   requires:
     bins: ["huasheng"]
@@ -13,7 +13,7 @@ Production AI-native CLI and interactive onboarding guide for Huasheng (华盛�
 
 > **Response language**: Match the user's input language (English or Simplified Chinese). If the user input contains only a command, symbol, or lacks a clear language signal, default to **English**.
 
-> **Credential & secret policy**: Never ask for, print, log, echo, or commit Trade PINs, RSA private keys, AES keys, or personal phone numbers. Authenticate only via terminal `huasheng auth login` / `--pin-stdin` or `HUASHENG_TRADE_PIN`.
+> **Credential & secret policy**: Never ask for, print, log, echo, or commit Trade PINs, RSA private keys, AES keys, `rememberPasswordCache`, or personal phone numbers. Enter phone numbers locally via `huasheng onboard` / `--mobile-prompt`, and authenticate only via terminal `huasheng auth login` / `--pin-stdin` or `HUASHENG_TRADE_PIN`.
 
 ---
 
@@ -93,11 +93,15 @@ Use `<CODE>.<MARKET>` (case-insensitive input, normalized uppercase on output). 
 ## Common Workflows
 
 ```bash
-# 1. Diagnose & Auth
-huasheng --format json doctor          # Full onboarding & session state machine
-huasheng --format json auth check      # Gateway reachability (HTTP/TCP)
-huasheng --format json auth status     # Login session status (never prints PIN/keys)
-huasheng --format json config show     # Effective config with secrets redacted
+# 1. Diagnose, Bootstrap & Gateway Daemon
+huasheng --format json doctor                          # Full onboarding & session state machine
+huasheng --format json setup bootstrap --trade-source HKG  # One-shot prep: keys + IP + config + Gateway
+huasheng --format json gateway status                  # Installed binary, cache, daemon & TradeLogin status
+huasheng --format json gateway start -d                # Background start (systemd / tmux / nohup)
+huasheng --format json gateway logs -n 50              # Trailing sanitized Gateway logs
+huasheng --format json auth check                      # Gateway reachability (HTTP/TCP)
+huasheng --format json auth status                     # Login session status (never prints PIN/keys)
+huasheng --format json config show                     # Effective config with secrets redacted
 
 # 2. Market Analysis
 huasheng --format json quote 00700.HK AAPL.US 600519.SH

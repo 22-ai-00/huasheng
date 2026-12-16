@@ -232,5 +232,5 @@ fi
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "[dry-run] No filesystem changes were made."
 else
-  echo "Done. Run 'huasheng --format json doctor' and 'huasheng --help' to verify."
+  echo "Done. Run 'huasheng onboard' (first-time interactive setup) or 'huasheng --format json doctor' to verify."
 fi
