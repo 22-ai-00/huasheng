@@ -94,23 +94,15 @@ def register_account_commands(app: typer.Typer) -> None:
             with cli_ctx.create_client() as client:
                 items: list[dict[str, Any]] = []
                 seen: set[tuple[str, str]] = set()
-                if len(mkt_list) == 4:
-                    for pos in client.account.query_holds_list():
-                        ex = pos.exchange_type or "K"
-                        key = (ex, pos.stock_code.upper())
+                for mkt in mkt_list:
+                    ex = market_to_exchange_type(mkt)
+                    for pos in client.account.query_holds_list(ex):
+                        if pos.exchange_type and pos.exchange_type != ex:
+                            continue
+                        key = (pos.exchange_type or ex, pos.stock_code.upper())
                         if key not in seen:
                             seen.add(key)
                             items.append(pos.model_dump(mode="json"))
-                else:
-                    for mkt in mkt_list:
-                        ex = market_to_exchange_type(mkt)
-                        for pos in client.account.query_holds_list(ex):
-                            if pos.exchange_type and pos.exchange_type != ex:
-                                continue
-                            key = (pos.exchange_type or ex, pos.stock_code.upper())
-                            if key not in seen:
-                                seen.add(key)
-                                items.append(pos.model_dump(mode="json"))
                 return items, client.config.env, False, len(items)
 
         run_cli_action(ctx, "positions", _run)

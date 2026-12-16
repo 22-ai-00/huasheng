@@ -233,6 +233,14 @@ def test_portfolio_service_recomputes_pnl_from_live_quotes_not_unreliable_holds(
         hist_fills = client.portfolio_service.executions("HK", "20261201", "20261210")
         assert len(hist_fills) == 1
 
+    # portfolio --market all must send exchangeType on every TradeQueryHoldsList call
+    mock_gateway.requests.clear()
+    with HuashengClient(gateway_config) as client:
+        client.portfolio_service.portfolio_summary(markets="all", base_currency="HKD")
+    holds_reqs = mock_gateway.requests_for(Routes.TRADE_QUERY_HOLDS_LIST)
+    assert len(holds_reqs) == 4
+    assert {r.params.get("exchangeType") for r in holds_reqs} == {"K", "P", "t", "v"}
+
 
 def test_trading_service_pre_trade_guardrails(
     mock_gateway: MockGateway,

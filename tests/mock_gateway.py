@@ -121,21 +121,23 @@ def build_default_route_responses() -> dict[str, Any]:
             "currency": "HKD",
             "exchangeType": "K",
         },
-        Routes.TRADE_QUERY_HOLDS_LIST: [
-            {
-                "stockCode": "00700.HK",
-                "stockName": "TENCENT",
-                "exchangeType": "K",
-                "currentAmount": "100",
-                "enableAmount": "100",
-                "costPrice": "380.00",
-                "lastPrice": "0.00",  # Unreliable in holds per docs
-                "marketValue": "0.00",
-                "incomeBalance": "0.00",
-                "incomeRatio": "0.00",
-                "currency": "HKD",
-            }
-        ],
+        Routes.TRADE_QUERY_HOLDS_LIST: {
+            "holdsList": [
+                {
+                    "stockCode": "00700.HK",
+                    "stockName": "TENCENT",
+                    "exchangeType": "K",
+                    "currentAmount": "100",
+                    "enableAmount": "100",
+                    "costPrice": "380.00",
+                    "lastPrice": "0.00",  # Unreliable in holds per docs
+                    "marketValue": "0.00",
+                    "incomeBalance": "0.00",
+                    "incomeRatio": "0.00",
+                    "currency": "HKD",
+                }
+            ]
+        },
         Routes.TRADE_QUERY_REAL_FUND_JOUR_LIST: [
             {
                 "serialNo": "FJ-1001",

@@ -468,6 +468,24 @@ def test_defensive_response_unwrapping_variants(
     assert extract_list({"data": {"a": 1}}) == [{"a": 1}]
 
     with HuashengClient(gateway_config) as client:
+        # Wrapped holdsList envelope returned by live Huasheng Gateway
+        mock_gateway.enqueue_response(
+            Routes.TRADE_QUERY_HOLDS_LIST,
+            data={
+                "holdsList": [
+                    {
+                        "stockCode": "00700",
+                        "exchangeType": "K",
+                        "currentAmount": "100",
+                        "costPrice": "300",
+                    }
+                ]
+            },
+        )
+        holds_wrapped = client.account.query_holds_list(ExchangeType.K)
+        assert len(holds_wrapped) == 1
+        assert holds_wrapped[0].stock_code == "00700"
+
         # Single-dict ambiguity on TradeQueryHoldsList
         mock_gateway.enqueue_response(
             Routes.TRADE_QUERY_HOLDS_LIST,

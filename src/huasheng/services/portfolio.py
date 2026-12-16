@@ -8,7 +8,7 @@ from typing import Any
 from huasheng.api.account import AccountAPI
 from huasheng.api.common import CommonAPI
 from huasheng.api.orders import OrdersAPI
-from huasheng.constants import OPEN_ENTRUST_STATUSES, ExchangeType, RateType, Routes
+from huasheng.constants import OPEN_ENTRUST_STATUSES, RateType, Routes
 from huasheng.errors import ValidationError
 from huasheng.models.account import HoldPosition, MarginFundInfo
 from huasheng.models.common import HuashengModel, extract_dict
@@ -29,13 +29,6 @@ _MARKET_CURRENCY: dict[str, str] = {
     "SZ": "CNY",
     "v": "CNY",
     "V": "CNY",
-}
-
-_EXCHANGE_TO_MARKET: dict[str, str] = {
-    ExchangeType.K.value: "HK",
-    ExchangeType.P.value: "US",
-    ExchangeType.T.value: "SH",
-    ExchangeType.V.value: "SZ",
 }
 
 
@@ -246,19 +239,12 @@ class PortfolioService:
     def _collect_positions(self, market_list: list[str]) -> list[tuple[str, HoldPosition]]:
         """Query holds across selected markets and deduplicate."""
         raw_pairs: list[tuple[str, HoldPosition]] = []
-        if set(market_list) == set(_ALL_EQUITY_MARKETS):
-            for pos in self._account.query_holds_list():
-                ex = pos.exchange_type or ExchangeType.K.value
-                mkt = _EXCHANGE_TO_MARKET.get(ex, "HK")
-                if mkt in market_list:
-                    raw_pairs.append((mkt, pos))
-        else:
-            for mkt in market_list:
-                ex = market_to_exchange_type(mkt)
-                for pos in self._account.query_holds_list(ex):
-                    if pos.exchange_type and pos.exchange_type != ex:
-                        continue
-                    raw_pairs.append((mkt, pos))
+        for mkt in market_list:
+            ex = market_to_exchange_type(mkt)
+            for pos in self._account.query_holds_list(ex):
+                if pos.exchange_type and pos.exchange_type != ex:
+                    continue
+                raw_pairs.append((mkt, pos))
 
         deduped: list[tuple[str, HoldPosition]] = []
         seen: set[tuple[str, str]] = set()

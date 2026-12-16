@@ -28,10 +28,19 @@ class AccountAPI(BaseAPI):
         self,
         exchange_type: str | ExchangeType | None = None,
     ) -> list[HoldPosition]:
-        """Query held stock/option positions (`POST /trade/TradeQueryHoldsList`)."""
+        """Query held stock/option positions (`POST /trade/TradeQueryHoldsList`).
+
+        Note: The live Huasheng Gateway requires `exchangeType` (`K`, `P`, `t`, `v`);
+        omitting it returns upstream error `2001`.
+        """
         params = {"exchangeType": str(exchange_type)} if exchange_type is not None else {}
         raw = self._post(Routes.TRADE_QUERY_HOLDS_LIST, params)
-        return [HoldPosition.model_validate(item) for item in extract_list(raw)]
+        has_holds_key = isinstance(raw, dict) and (
+            "holdsList" in raw
+            or (isinstance(raw.get("data"), dict) and "holdsList" in raw["data"])
+        )
+        items = extract_list(raw, key="holdsList") if has_holds_key else extract_list(raw)
+        return [HoldPosition.model_validate(item) for item in items]
 
     def query_real_fund_jour_list(
         self,
