@@ -45,6 +45,7 @@ _NON_SECRET_KEYS = frozenset(
         "confirm_token",
         "public_key",
         "platform_public_key",
+        "remember_password",
     }
 )
 

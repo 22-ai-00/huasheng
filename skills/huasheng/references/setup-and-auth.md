@@ -23,12 +23,35 @@ Inspect `data.stage` and follow the corresponding branch **one step at a time**:
 |---|---|---|
 | `ready` | Gateway reachable + `TradeLogin` active | Proceed immediately to the user's requested query or trade workflow. |
 | `need_trade_login` | Gateway reachable, session not logged in | Tell the user to run `huasheng auth login` in their terminal (or export `HUASHENG_TRADE_PIN`), then re-run `doctor`. **NEVER** ask for Trade PIN in chat. |
-| `need_gateway_start` | Config/keys exist locally, Gateway HTTP port unreachable | If `checks.gateway_installed` is `false`, run `huasheng --format json setup gateway-install` first; then ask the user to fill `<mobile>` via `--mobile-prompt` (if needed) and run `huasheng setup gateway-start` in their own terminal/tmux (or `huasheng config init` if Gateway uses custom host/port), then re-run `doctor`. |
-| `need_gateway_setup` | No config, keys, or reachable Gateway found | Walk through Steps 1–6 in Section 2 below interactively. |
+| `need_gateway_start` | Config/keys exist locally, Gateway HTTP port unreachable | If `checks.gateway_installed` is `false`, run `huasheng --format json setup gateway-install` first; if `checks.password_cached` is `true`, start with `huasheng gateway start -d`; otherwise ask the user to run `huasheng onboard` in their own terminal, then re-run `doctor`. |
+| `need_gateway_setup` | No config, keys, or reachable Gateway found | Run `huasheng --format json setup bootstrap --trade-source HKG` in one call, send the user their public key + detected public egress IP + `huasheng onboard`, then verify with `doctor`. |
 
 ---
 
-## 2. Step-by-Step Guided First-Time Setup (`need_gateway_setup`)
+## 2. One-Shot AI Bootstrap & Foolproof Terminal Wizard
+
+### Recommended AI Flow (`setup bootstrap` -> `onboard`)
+```bash
+# Single non-interactive idempotent call: keygen + public IPv4 + gateway-config (HKG, rememberPassword=1) + gateway-install
+huasheng --format json setup bootstrap --trade-source HKG
+```
+- Returns `keys.public_key_pem`, `keys.public_key_base64`, `network.public_egress_ip`, `portal_url`, and `human_actions`.
+- Then instruct the user to:
+  1. Upload the public key and add `network.public_egress_ip` to the IP whitelist in the Huasheng Developer Portal (assign a static external IP on cloud VMs).
+  2. Run `huasheng onboard` in their own terminal to enter their mobile number securely, complete one-time SMS device binding (in `tmux` automatically if available), and enter their 6-digit Trade PIN.
+
+### Managed Gateway Lifecycle (`huasheng gateway ...`)
+```bash
+huasheng --format json gateway status           # Installed binary, password_cached, daemon & TradeLogin status
+huasheng --format json gateway start -d         # Background start (systemd / tmux / nohup; auto-login after first bind)
+huasheng --format json gateway logs -n 50       # Trailing sanitized INFO/WARNING/ERROR gateway logs
+huasheng --format json gateway stop             # Gracefully stop managed background gateway
+huasheng --format json gateway service-install  # Linux user-level systemd service (no sudo required)
+```
+
+---
+
+## 2b. Granular Step-by-Step Setup Commands (Manual Reference)
 
 ### Step A — Confirm Account & OpenAPI Approval
 - Ask the user whether they have already opened a Huasheng account in the Huashengtong App and submitted/approved the OpenAPI developer agreement & questionnaire at `data.official_links.guidelines` (compliance review typically takes 2–3 business days).
@@ -55,8 +78,8 @@ huasheng --format json setup gateway-config \
   --env prod
 ```
 - Never ask the user to paste sensitive phone numbers in chat; leave `--mobile` unset when invoked by an AI agent so the user enters it locally via `--mobile-prompt`.
-- `--country-code` is the login mobile phone region (e.g. `CHN` for `+86`, `HKG` for `+852`); `--trade-source` selects the trade route (`HKG` for international/Hong Kong route, `CHN` for mainland route); `--env` supports `prod` (`https://openapi.hstong.com`) or `test` (`https://openapi-daily.hstong.com`).
-- Re-running with `--force` without any mobile flag preserves a previously configured real `<mobile>` value instead of resetting it to the placeholder.
+- `--country-code` is the login mobile phone region (e.g. `CHN` for `+86`, `HKG` for `+852`); `--trade-source` defaults to `HKG` (international/Hong Kong route; pass `CHN` for mainland route); `--remember-password` defaults to enabled (`<rememberPassword>1</rememberPassword>`) so subsequent restarts after first SMS device binding auto-login; `--env` supports `prod` (`https://openapi.hstong.com`) or `test` (`https://openapi-daily.hstong.com`).
+- Re-running with `--force` without any mobile flag preserves a previously configured real `<mobile>` value and existing `<rememberPasswordCache>` (unless `--no-remember-password` is passed).
 - Generated XML keeps `<disableSSLVerify>0</disableSSLVerify>` (TLS verification enabled) and auto-points `<privateKeyPath>` to `rsa_private_pkcs8.pem`.
 
 ### Step D — Auto-Download & Install `HSOpenAPIGateway` (`setup gateway-install`)

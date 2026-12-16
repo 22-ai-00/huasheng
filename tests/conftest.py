@@ -26,6 +26,8 @@ _HUASHENG_ENV_VARS = (
     "HUASHENG_MAX_PRICE_DEVIATION_PCT",
     "HUASHENG_CONFIG_FILE",
     "HUASHENG_STATE_DIR",
+    "HUASHENG_NO_IP_DETECT",
+    "HUASHENG_SYSTEMD_USER_DIR",
 )
 
 
@@ -41,6 +43,7 @@ def isolated_huasheng_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
 
     monkeypatch.setenv("HUASHENG_CONFIG_FILE", str(cfg_file))
     monkeypatch.setenv("HUASHENG_STATE_DIR", str(state_dir))
+    monkeypatch.setenv("HUASHENG_NO_IP_DETECT", "1")
     return {
         "config_file": cfg_file,
         "config_dir": cfg_dir,

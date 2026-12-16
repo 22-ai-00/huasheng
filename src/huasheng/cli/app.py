@@ -19,7 +19,9 @@ from huasheng.cli.account_cmd import register_account_commands
 from huasheng.cli.algo_cmd import algo_app
 from huasheng.cli.auth_cmd import auth_app, config_app
 from huasheng.cli.futures_cmd import futures_app
+from huasheng.cli.gateway_cmd import gateway_app
 from huasheng.cli.market_cmd import register_market_commands
+from huasheng.cli.onboard_cmd import register_onboard_command
 from huasheng.cli.output import (
     CliContext,
     detect_format_from_argv,
@@ -174,7 +176,9 @@ def raw_cmd(
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(config_app, name="config")
+app.add_typer(gateway_app, name="gateway")
 register_setup_commands(app)
+register_onboard_command(app)
 register_market_commands(app)
 register_account_commands(app)
 app.add_typer(order_app, name="order")

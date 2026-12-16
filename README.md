@@ -29,21 +29,21 @@
    ```bash
    npx skills add 22-ai-00/huasheng -g -y
    ```
-2. **直接把下面这句话发给你的 AI**（AI 会自动装好 CLI、运行 `huasheng doctor` 诊断卡点，并一步步引导你完成授权）：
+2. **直接把下面这句话发给你的 AI**（AI 会自动调用 `huasheng setup bootstrap` 一次完成密钥、公网 IP 探测、默认国际源 `HKG` 配置与网关安装，再发给你一张极简指引卡片）：
    > 帮我配置并授权华盛通账号，完成后查一下我的持仓和 `00700.HK` 实时股价。
 
 <details>
 <summary>还没装 Skill？直接把下面这整句复制发给 AI，全自动从零搞定</summary>
 
 ```text
-请先执行 `npx skills add 22-ai-00/huasheng -g -y` 安装 huasheng 技能，再按技能指引安装 huasheng CLI 并运行 `huasheng --format json doctor`，根据诊断状态一步步引导我完成华盛通账号授权，准备好后查一下我的持仓。
+请先执行 `npx skills add 22-ai-00/huasheng -g -y` 安装 huasheng 技能，再按技能指引安装 huasheng CLI 并运行 `huasheng --format json setup bootstrap`，把公钥、公网出口 IP 和终端向导命令发给我，等我完成后查一下我的持仓。
 ```
 
 </details>
 
 ---
 
-### 方式二：手动安装与授权（3 步极简指引）
+### 方式二：本机一条命令傻瓜式向导（推荐终端用户）
 
 > **前置条件**：已开通华盛通账号并通过 [OpenAPI 权限申请](https://passport.hstong.com/login?target=https%253A%252F%252Fquant-open.hstong.com%252Fdeveloper%252Fapply)（见[官方开通指引](http://quant-open.hstong.com/api-docs/introduction/guidelines.html)），本机安装 Python `>= 3.11`。
 
@@ -52,18 +52,18 @@
    uv tool install git+https://github.com/22-ai-00/huasheng.git
    # 或使用 pip：pip install --user git+https://github.com/22-ai-00/huasheng.git
    ```
-2. **一键生成密钥、自动下载安装并启动本地网关**：
+2. **运行一条命令交互向导**（可随时中断并用 `huasheng onboard` 续跑）：
    ```bash
-   huasheng setup keygen                                           # 生成 RSA-1024 PKCS#8 密钥，把公钥与出口 IP 填到华盛开发者后台
-   huasheng setup gateway-config --trade-source HKG                # 生成 gateway-config.xml 并同步 CLI 配置（国际/香港源 HKG，大陆源 CHN）
-   huasheng setup gateway-install                                  # 自动下载官方 HSOpenAPIGateway 并关联 config.xml（macOS 下载 .dmg）
-   huasheng setup gateway-config --force --trade-source HKG --mobile-prompt  # 本机终端隐藏输入登录手机号
-   huasheng setup gateway-start                                    # 启动网关并完成首次短信设备绑定（建议在 tmux/screen 中运行）
+   huasheng onboard
    ```
-3. **本机终端登录并验收**：
+   向导会自动完成：生成 RSA 密钥 + 探测公网出口 IP → 提示你贴到华盛开发者后台 → 隐藏输入登录手机号（默认国际/香港交易源 `HKG` + 开启 `rememberPassword=1`）→ 自动下载安装 `HSOpenAPIGateway` → 引导完成首次短信设备绑定 → 交易密码登录并验收。
+3. **日常网关守护管理**：
    ```bash
-   huasheng auth login            # 终端隐藏输入 6 位交易密码
-   huasheng doctor                # 返回 ready: true 即可正常使用
+   huasheng gateway start -d         # 首次绑定后，后台一键拉起网关（支持 systemd / tmux / nohup）
+   huasheng gateway status           # 查看网关运行状态、端口连通与交易登录状态
+   huasheng gateway logs -n 50       # 查看脱敏后的网关日志
+   huasheng gateway stop             # 优雅停止托管的后台网关
+   huasheng gateway service-install  # Linux 一键安装用户级 systemd 自启服务（无需 sudo）
    ```
 
 ---
