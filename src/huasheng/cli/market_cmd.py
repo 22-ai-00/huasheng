@@ -6,7 +6,14 @@ from typing import Any
 
 import typer
 
-from huasheng.cli.output import CliContext, run_cli_action
+from huasheng.cli.output import (
+    CliContext,
+    emit_error,
+    emit_success,
+    get_cli_context,
+    run_cli_action,
+)
+from huasheng.errors import GatewayError, HuashengError, UpstreamError
 
 options_app = typer.Typer(name="options", help="Query US option expiration dates and chains.")
 
@@ -75,25 +82,64 @@ def register_market_commands(app: typer.Typer) -> None:
             "--no-auto-sub",
             help="Skip automatic /hq/Subscribe call before querying.",
         ),
+        position_fallback: bool = typer.Option(
+            True,
+            "--position-fallback/--no-position-fallback",
+            help=(
+                "Fall back to Huasheng trade-channel positions last_price when the "
+                "market-data channel is unavailable."
+            ),
+        ),
     ) -> None:
         """Fetch batched real-time basic quotes with computed change and change_pct."""
-
-        def _run(cli_ctx: CliContext) -> tuple[Any, str, bool, int | None]:
+        cli_ctx = get_cli_context(ctx)
+        try:
             with cli_ctx.create_client() as client:
-                items = client.market_service.quotes(
-                    symbols,
-                    session=session,
-                    delay=delay,
-                    auto_subscribe=(False if no_auto_sub else None),
-                )
-                return (
+                env_name = client.config.env
+                warnings: list[str] = []
+                degraded = False
+                try:
+                    items = client.market_service.quotes(
+                        symbols,
+                        session=session,
+                        delay=delay,
+                        auto_subscribe=(False if no_auto_sub else None),
+                    )
+                except (UpstreamError, GatewayError) as exc:
+                    if (
+                        not position_fallback
+                        or (isinstance(exc, GatewayError) and exc.subtype == "connect_failed")
+                    ):
+                        raise
+                    try:
+                        fallback_items, missing = client.portfolio_service.position_quotes(symbols)
+                    except HuashengError:
+                        raise exc from None
+                    if not fallback_items:
+                        raise
+                    items = fallback_items
+                    degraded = True
+                    warnings.append(
+                        f"Market data channel unavailable ({exc.message}); returned "
+                        f"{len(fallback_items)} quote(s) from Huasheng trade-channel "
+                        "position_fallback."
+                    )
+                    if missing:
+                        warnings.append(
+                            f"No held position price available for: {', '.join(missing)}"
+                        )
+                emit_success(
+                    cli_ctx,
+                    "quote",
                     [item.model_dump(mode="json") for item in items],
-                    client.config.env,
-                    False,
-                    len(items),
+                    env=env_name,
+                    dry_run=False,
+                    count=len(items),
+                    warnings=warnings or None,
+                    degraded=degraded,
                 )
-
-        run_cli_action(ctx, "quote", _run)
+        except HuashengError as exc:
+            emit_error(cli_ctx, exc, command="quote")
 
     @app.command("depth")
     def depth_cmd(

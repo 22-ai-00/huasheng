@@ -19,7 +19,7 @@ from huasheng.constants import (
     OptionPriceFlag,
     OptionType,
 )
-from huasheng.errors import ValidationError
+from huasheng.errors import GatewayError, UpstreamError, ValidationError
 from huasheng.models.common import SuccessResult
 from huasheng.models.market import (
     BasicQot,
@@ -82,6 +82,7 @@ class QuoteItem(BasicQot):
     market: str = ""
     change: float = 0.0
     change_pct: float = 0.0
+    price_source: str = "live_quote"
 
 
 def resolve_mkt_tm_type(
@@ -188,6 +189,7 @@ class MarketService:
 
         for mkt_tm, pairs in grouped.items():
             group_symbols = [pair[1] for pair in pairs]
+            subscribe_error: UpstreamError | GatewayError | None = None
             if eff_auto_sub:
                 topic = (
                     HQSubscribeTopicId.BASIC_QOT_OVERNIGHT
@@ -195,7 +197,13 @@ class MarketService:
                     else HQSubscribeTopicId.BASIC_QOT
                 )
                 for chunk in _chunked(group_symbols, _MAX_SUBSCRIBE_BATCH):
-                    self._market.subscribe(topic, chunk)
+                    try:
+                        self._market.subscribe(topic, chunk)
+                    except (UpstreamError, GatewayError) as exc:
+                        if isinstance(exc, GatewayError) and exc.subtype == "connect_failed":
+                            raise
+                        subscribe_error = exc
+                        break
 
             returned: list[BasicQot] = []
             for chunk in _chunked(group_symbols, _MAX_SUBSCRIBE_BATCH):
@@ -206,6 +214,8 @@ class MarketService:
                         mkt_tm_type=mkt_tm,
                     )
                 )
+            if not returned and subscribe_error is not None:
+                raise subscribe_error
 
             by_key: dict[tuple[int, str], list[tuple[int, ResolvedSymbol]]] = defaultdict(list)
             by_code: dict[str, list[tuple[int, ResolvedSymbol]]] = defaultdict(list)

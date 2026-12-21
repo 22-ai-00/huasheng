@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from pydantic import Field
+
 from huasheng.api.account import AccountAPI
 from huasheng.api.common import CommonAPI
 from huasheng.api.orders import OrdersAPI
 from huasheng.constants import OPEN_ENTRUST_STATUSES, RateType, Routes
-from huasheng.errors import ValidationError
+from huasheng.errors import AuthError, GatewayError, UpstreamError, ValidationError
 from huasheng.models.account import HoldPosition, MarginFundInfo
-from huasheng.models.common import HuashengModel, extract_dict
+from huasheng.models.common import HuashengModel, SecurityParam, extract_dict
 from huasheng.models.orders import DeliverItem, EntrustOrder
 from huasheng.services.market import MarketService, QuoteItem
 from huasheng.symbols import market_to_exchange_type, normalize_market, parse_symbol
@@ -144,7 +146,9 @@ class PortfolioSummary(HuashengModel):
     positions: list[PortfolioPosition]
     accounts: list[MarketAccountSummary]
     fx_rates: dict[str, float]
-    warnings: list[str] = []
+    quote_channel_ok: bool = True
+    degraded: bool = False
+    warnings: list[str] = Field(default_factory=list)
 
 
 class PortfolioService:
@@ -326,14 +330,23 @@ class PortfolioService:
                 quote_symbols.append(resolved.canonical)
 
         quotes_by_symbol: dict[str, QuoteItem] = {}
+        quote_channel_ok = True
+        quote_channel_error: str | None = None
         if quote_symbols:
-            for item in self._market_service.quotes(quote_symbols):
-                if item.symbol:
-                    quotes_by_symbol[item.symbol.upper()] = item
-                if item.security is not None:
-                    quotes_by_symbol.setdefault(item.security.code.upper(), item)
+            try:
+                for item in self._market_service.quotes(quote_symbols):
+                    if item.symbol:
+                        quotes_by_symbol[item.symbol.upper()] = item
+                    if item.security is not None:
+                        quotes_by_symbol.setdefault(item.security.code.upper(), item)
+            except (UpstreamError, GatewayError, AuthError) as exc:
+                if isinstance(exc, GatewayError) and exc.subtype == "connect_failed":
+                    raise
+                quote_channel_ok = False
+                quote_channel_error = exc.message
 
         positions: list[PortfolioPosition] = []
+        position_fallback_count = 0
         for mkt, pos, canonical, pos_ccy in resolved_entries:
             ex = pos.exchange_type or market_to_exchange_type(mkt)
             qty = _to_float(pos.current_amount)
@@ -345,25 +358,48 @@ class PortfolioService:
             qot = quotes_by_symbol.get(canonical.upper()) or quotes_by_symbol.get(
                 pos.stock_code.strip().upper()
             )
+            pos_last_price = _to_float(pos.last_price, 0.0)
+            pos_market_value = _to_float(pos.market_value, 0.0)
             if qot is not None and qot.last_price > 0:
                 live_price = qot.last_price
+                market_value = round(qty * live_price, 4)
                 price_source = "live_quote"
+            elif pos_last_price > 0 or (pos_market_value > 0 and qty > 0):
+                live_price = (
+                    pos_last_price if pos_last_price > 0 else round(pos_market_value / qty, 6)
+                )
+                market_value = (
+                    round(pos_market_value, 4)
+                    if pos_market_value > 0
+                    else round(qty * live_price, 4)
+                )
+                price_source = "position_fallback"
+                position_fallback_count += 1
+                if quote_channel_ok:
+                    warnings.append(
+                        f"Live quote unavailable for {canonical}; using trade-channel "
+                        f"position_fallback (lastPrice={live_price})"
+                    )
             elif cost_price > 0:
                 live_price = cost_price
+                market_value = round(qty * live_price, 4)
                 price_source = "cost_fallback"
                 warnings.append(
-                    f"Live quote unavailable for {canonical}; using costPrice {cost_price}"
+                    f"Live quote and position price unavailable for {canonical}; "
+                    f"using costPrice {cost_price}"
                 )
             else:
                 live_price = 0.0
+                market_value = 0.0
                 price_source = "unavailable"
-                warnings.append(f"Live quote and costPrice unavailable for {canonical}")
+                warnings.append(
+                    f"Live quote, position price, and costPrice unavailable for {canonical}"
+                )
 
-            market_value = round(qty * live_price, 4)
             cost_basis = round(qty * cost_price, 4)
-            if live_price > 0 and cost_price > 0:
-                unrealized_pnl = round((live_price - cost_price) * qty, 4)
-                unrealized_pnl_pct = round(((live_price - cost_price) / cost_price) * 100.0, 4)
+            if market_value > 0 and cost_basis > 0:
+                unrealized_pnl = round(market_value - cost_basis, 4)
+                unrealized_pnl_pct = round((unrealized_pnl / cost_basis) * 100.0, 4)
             else:
                 unrealized_pnl = 0.0
                 unrealized_pnl_pct = 0.0
@@ -393,6 +429,18 @@ class PortfolioService:
                 )
             )
 
+        if not quote_channel_ok:
+            warnings.insert(
+                0,
+                f"Market data channel unavailable ({quote_channel_error}); degraded "
+                f"{position_fallback_count}/{len(positions)} position(s) to Huasheng "
+                "trade-channel position_fallback.",
+            )
+
+        degraded = (not quote_channel_ok) or any(
+            p.price_source != "live_quote" for p in positions
+        )
+
         total_cash = round(sum(a.cash_base for a in accounts), 4)
         total_mv = round(sum(p.market_value_base for p in positions), 4)
         total_cost = round(sum(p.cost_basis_base for p in positions), 4)
@@ -412,8 +460,64 @@ class PortfolioService:
             positions=positions,
             accounts=accounts,
             fx_rates=fx_rates,
+            quote_channel_ok=quote_channel_ok,
+            degraded=degraded,
             warnings=warnings,
         )
+
+    def position_quotes(self, symbols: Sequence[str]) -> tuple[list[QuoteItem], list[str]]:
+        """Derive pure-Huasheng fallback QuoteItems from trade-channel held positions."""
+        if not symbols:
+            raise ValidationError("At least one symbol is required", code="MISSING_SYMBOLS")
+
+        resolved_list = [parse_symbol(sym) for sym in symbols]
+        needed_markets: list[str] = []
+        seen_mkts: set[str] = set()
+        for res in resolved_list:
+            if res.market in _ALL_EQUITY_MARKETS and res.market not in seen_mkts:
+                seen_mkts.add(res.market)
+                needed_markets.append(res.market)
+
+        pos_by_canonical: dict[str, HoldPosition] = {}
+        if needed_markets:
+            for mkt, pos in self._collect_positions(needed_markets):
+                try:
+                    canon = parse_symbol(pos.stock_code, market=mkt).canonical.upper()
+                except ValidationError:
+                    continue
+                pos_by_canonical.setdefault(canon, pos)
+
+        items: list[QuoteItem] = []
+        missing: list[str] = []
+        for res in resolved_list:
+            held_pos = pos_by_canonical.get(res.canonical.upper())
+            if held_pos is None:
+                missing.append(res.canonical)
+                continue
+            qty = _to_float(held_pos.current_amount, 0.0)
+            pos_last = _to_float(held_pos.last_price, 0.0)
+            pos_mv = _to_float(held_pos.market_value, 0.0)
+            px = (
+                pos_last
+                if pos_last > 0
+                else (round(pos_mv / qty, 6) if pos_mv > 0 and qty > 0 else 0.0)
+            )
+            if px <= 0:
+                missing.append(res.canonical)
+                continue
+            items.append(
+                QuoteItem(
+                    security=SecurityParam(dataType=res.data_type, code=res.wire_code),
+                    lastPrice=px,
+                    lastClosePrice=0.0,
+                    symbol=res.canonical,
+                    market=res.market,
+                    change=0.0,
+                    change_pct=0.0,
+                    price_source="position_fallback",
+                )
+            )
+        return items, missing
 
     def all_open_orders(
         self,
