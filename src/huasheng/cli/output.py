@@ -146,26 +146,37 @@ def emit_success(
     env: str = "prod",
     dry_run: bool = False,
     count: int | None = None,
+    warnings: list[str] | None = None,
+    degraded: bool = False,
 ) -> None:
     """Write structured success output to stdout (JSON envelope or Rich table)."""
     safe_data = redact_secrets(to_jsonable(data))
     eff_count = _infer_count(safe_data) if count is None else count
 
     if cli_ctx.fmt == "json":
+        meta: dict[str, Any] = {
+            "command": command,
+            "env": env,
+            "dry_run": dry_run,
+            "count": eff_count,
+        }
+        if degraded:
+            meta["degraded"] = True
+        if warnings:
+            meta["warnings"] = list(warnings)
         envelope = {
             "ok": True,
             "data": safe_data,
-            "meta": {
-                "command": command,
-                "env": env,
-                "dry_run": dry_run,
-                "count": eff_count,
-            },
+            "meta": meta,
         }
         sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     else:
         _render_table(safe_data, title=f"{command}{' (dry-run)' if dry_run else ''}")
+        if warnings:
+            err_console = Console(file=sys.stderr)
+            for warning in warnings:
+                err_console.print(f"[yellow]Warning:[/yellow] {warning}")
 
 
 def detect_format_from_argv(argv: Sequence[str] | None = None) -> Literal["json", "table"]:

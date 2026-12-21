@@ -102,6 +102,41 @@ def map_upstream_error(err_text: str, *, route: str) -> HuashengError:
             details={"route": route},
         )
 
+    if (
+        "网络连接断开" in message
+        or "waitforinit" in lowered
+        or "(closed)" in lowered
+        or "（closed）" in lowered
+        or "10009" in message
+        or "login overtime or invalid" in lowered
+        or (
+            code is not None
+            and code
+            in (
+                StatusCode.SOCKET_NOT_INIT,
+                StatusCode.CONNECT_FAILED,
+                StatusCode.RECONNECTING,
+            )
+        )
+    ):
+        channel = "market_data" if route.startswith("/hq/") else "trade"
+        hint = (
+            "Market-data channel is disconnected or awaiting re-auth. Run "
+            "`huasheng --format json doctor` and `huasheng gateway logs --level WARNING` "
+            "to inspect upstream quote status; trade routes (`positions`, `assets`, "
+            "`order list`) and `portfolio` fallback may still work."
+            if channel == "market_data"
+            else "Gateway upstream channel is disconnected or reconnecting. Run "
+            "`huasheng --format json doctor` and `huasheng gateway logs --level WARNING`."
+        )
+        return UpstreamError(
+            message,
+            code=code or ("10009" if "10009" in message else None),
+            subtype="channel_disconnected",
+            hint=hint,
+            details={"route": route, "channel": channel},
+        )
+
     return UpstreamError(
         message,
         code=code,
@@ -195,6 +230,35 @@ class GatewayTransport:
             )
         return payload
 
+    def _build_connect_error(
+        self,
+        exc: httpx.ConnectError,
+        *,
+        route: str,
+        attempts: int,
+        params: dict[str, Any] | None = None,
+    ) -> GatewayError:
+        details: dict[str, Any] = {
+            "route": route,
+            "host": self.config.host,
+            "http_port": self.config.http_port,
+            "attempts": attempts,
+        }
+        if params is not None:
+            details["params"] = redact_secrets(params)
+        return GatewayError(
+            f"Cannot connect to HSOpenAPIGateway at {self.config.base_http_url}{route} ({exc}). "
+            "Gateway may be stopped, restarting, or listening on another port.",
+            code="GATEWAY_UNREACHABLE",
+            subtype="connect_failed",
+            hint=(
+                "Run `huasheng --format json gateway status` or `huasheng --format json doctor` "
+                "to inspect Gateway health; restart with `huasheng gateway start -d` or "
+                "`systemctl --user status huasheng-gateway.service`."
+            ),
+            details=details,
+        )
+
     def _handle_mutation_transport_error(
         self,
         exc: httpx.RequestError,
@@ -204,10 +268,11 @@ class GatewayTransport:
     ) -> HuashengError:
         safe_params = redact_secrets(params or {})
         if isinstance(exc, httpx.ConnectError):
-            return GatewayError(
-                f"Failed to connect to Gateway at {self.config.base_http_url}{route}: {exc}",
-                hint="Verify HSOpenAPIGateway is running and host/port settings match",
-                details={"route": route, "params": safe_params},
+            return self._build_connect_error(
+                exc,
+                route=route,
+                attempts=1,
+                params=params or {},
             )
         return AmbiguousOrderError(
             f"Mutation request to {route} failed after transmission ({type(exc).__name__}); "
@@ -316,6 +381,10 @@ class GatewayTransport:
                     if self._retry_backoff > 0:
                         time.sleep(min(0.5, self._retry_backoff * attempt))
                     continue
+                if isinstance(exc, httpx.ConnectError):
+                    raise self._build_connect_error(
+                        exc, route=norm_route, attempts=attempt
+                    ) from exc
                 raise GatewayError(
                     f"Gateway request error on {norm_route}: {exc}",
                     hint="Check HSOpenAPIGateway connectivity and timeout configuration",
@@ -418,6 +487,10 @@ class GatewayTransport:
                     if self._retry_backoff > 0:
                         await asyncio.sleep(min(0.5, self._retry_backoff * attempt))
                     continue
+                if isinstance(exc, httpx.ConnectError):
+                    raise self._build_connect_error(
+                        exc, route=norm_route, attempts=attempt
+                    ) from exc
                 raise GatewayError(
                     f"Gateway request error on {norm_route}: {exc}",
                     hint="Check HSOpenAPIGateway connectivity and timeout configuration",

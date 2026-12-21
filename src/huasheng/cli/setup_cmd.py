@@ -21,11 +21,11 @@ import httpx
 import typer
 
 from huasheng import __version__
+from huasheng.cli.diagnostics import probe_gateway_channels
 from huasheng.cli.output import CliContext, emit_error, get_cli_context, run_cli_action
 from huasheng.config import HuashengConfig, resolve_config_path
-from huasheng.constants import ExchangeType, Routes
 from huasheng.crypto import generate_rsa_1024_pkcs8_keypair
-from huasheng.errors import AuthError, GatewayError, HuashengError, UpstreamError, ValidationError
+from huasheng.errors import GatewayError, HuashengError, ValidationError
 from huasheng.pin_store import has_saved_trade_pin
 
 OFFICIAL_DOCS_URL = "http://quant-open.hstong.com/api-docs/"
@@ -122,6 +122,9 @@ def _read_gateway_xml_fields(xml_path: Path) -> dict[str, str]:
         "domain",
         "rememberPassword",
         "rememberPasswordCache",
+        "logLevel",
+        "logCleaner",
+        "retryConnectTime",
     ):
         text = root.findtext(tag)
         if text is not None:
@@ -325,6 +328,24 @@ def _build_doctor_next_step(stage: str, *, gateway_installed: bool = False) -> d
             "user_action": "None required.",
             "command": "huasheng --format json portfolio --market all",
         }
+    if stage == "degraded":
+        return {
+            "id": "market_data_degraded",
+            "title": "Trade channel is ready, but market-data channel is degraded",
+            "agent_action": (
+                "Trade routes (`positions`, `assets`, `fx`, `order list`) and "
+                "`huasheng --format json portfolio --market all` (using pure-Huasheng "
+                "`position_fallback`) remain usable. Inspect `huasheng gateway logs "
+                "--level WARNING -n 50`; if `10009:login overtime or invalid` persists, "
+                "instruct the user to refresh Gateway login interactively via `huasheng onboard`."
+            ),
+            "user_action": (
+                "Run `huasheng gateway logs --level WARNING -n 50` to inspect the quote channel; "
+                "if `10009:login overtime or invalid` persists after restart, run "
+                "`huasheng onboard` in your local terminal to refresh the login cache."
+            ),
+            "command": "huasheng gateway logs --level WARNING -n 50",
+        }
     if stage == "need_trade_login":
         return {
             "id": "trade_login",
@@ -389,6 +410,31 @@ def _build_doctor_next_step(stage: str, *, gateway_installed: bool = False) -> d
     }
 
 
+_LOG_LEVEL_NAME_MAP: dict[str, str] = {
+    "0": "0",
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "INFO": "0",
+    "WARNING": "1",
+    "WARN": "1",
+    "ERROR": "2",
+    "FATAL": "3",
+}
+
+
+def _normalize_log_level(raw: str) -> str:
+    cleaned = raw.strip().upper()
+    if not cleaned:
+        return ""
+    if cleaned not in _LOG_LEVEL_NAME_MAP:
+        raise ValidationError(
+            f"Invalid --log-level '{raw}' (expected 0/1/2/3 or INFO/WARNING/ERROR/FATAL)",
+            code="INVALID_LOG_LEVEL",
+        )
+    return _LOG_LEVEL_NAME_MAP[cleaned]
+
+
 def _render_gateway_xml(
     *,
     domain: str,
@@ -401,6 +447,9 @@ def _render_gateway_xml(
     tcp_port: int,
     remember_password: bool = True,
     remember_password_cache: str = "",
+    log_level: str = "",
+    log_cleaner: str = "",
+    retry_connect_time: str = "",
 ) -> str:
     remember_val = "1" if remember_password else ""
     cache_val = remember_password_cache if remember_password else ""
@@ -421,9 +470,10 @@ def _render_gateway_xml(
         f"    <listenHttpPort>{http_port}</listenHttpPort>\n"
         f"    <listenTcpPort>{tcp_port}</listenTcpPort>\n"
         "    <logPath></logPath>\n"
-        "    <logLevel></logLevel>\n"
-        "    <logCleaner></logCleaner>\n"
+        f"    <logLevel>{xml_escape(log_level)}</logLevel>\n"
+        f"    <logCleaner>{xml_escape(log_cleaner)}</logCleaner>\n"
         "    <logToConsole></logToConsole>\n"
+        f"    <retryConnectTime>{xml_escape(retry_connect_time)}</retryConnectTime>\n"
         "</hs_gateway>\n"
     )
 
@@ -443,6 +493,9 @@ def write_gateway_config_file(
     http_port: int = 11111,
     tcp_port: int = 11112,
     remember_password: bool = True,
+    log_level: str | None = None,
+    log_cleaner: int | None = None,
+    retry_connect_time: int | None = None,
     sync_cli_config: bool = True,
     force: bool = False,
 ) -> tuple[dict[str, Any], str]:
@@ -494,6 +547,18 @@ def write_gateway_config_file(
             "HTTP and TCP ports must be between 1 and 65535",
             code="INVALID_PORT",
         )
+
+    if log_cleaner is not None and log_cleaner < 1:
+        raise ValidationError(
+            "--log-cleaner must be >= 1 day",
+            code="INVALID_LOG_CLEANER",
+        )
+    if retry_connect_time is not None and retry_connect_time < 30:
+        raise ValidationError(
+            "--retry-connect-time must be >= 30 seconds",
+            code="INVALID_RETRY_CONNECT_TIME",
+        )
+    normalized_log_level_arg = _normalize_log_level(log_level) if log_level is not None else None
 
     mobile_sources = sum([mobile is not None, mobile_stdin, mobile_prompt])
     if mobile_sources > 1:
@@ -553,6 +618,19 @@ def write_gateway_config_file(
     resolved_cache = (
         existing_fields.get("rememberPasswordCache", "") if remember_password else ""
     )
+    resolved_log_level = (
+        normalized_log_level_arg
+        if normalized_log_level_arg is not None
+        else existing_fields.get("logLevel", "")
+    )
+    resolved_log_cleaner = (
+        str(log_cleaner) if log_cleaner is not None else existing_fields.get("logCleaner", "")
+    )
+    resolved_retry_connect_time = (
+        str(retry_connect_time)
+        if retry_connect_time is not None
+        else existing_fields.get("retryConnectTime", "")
+    )
 
     domain = PROD_GATEWAY_DOMAIN if env_clean == "prod" else TEST_GATEWAY_DOMAIN
     xml_text = _render_gateway_xml(
@@ -566,6 +644,9 @@ def write_gateway_config_file(
         tcp_port=tcp_port,
         remember_password=remember_password,
         remember_password_cache=resolved_cache,
+        log_level=resolved_log_level,
+        log_cleaner=resolved_log_cleaner,
+        retry_connect_time=resolved_retry_connect_time,
     )
     _write_secure_file(out_path, xml_text.encode("utf-8"), 0o600)
 
@@ -610,6 +691,9 @@ def write_gateway_config_file(
         "trade_source": trade_source_clean,
         "remember_password": remember_password,
         "password_cached": bool(resolved_cache),
+        "log_level": resolved_log_level,
+        "log_cleaner": resolved_log_cleaner,
+        "retry_connect_time": resolved_retry_connect_time,
         "mobile_configured": not mobile_placeholder,
         "mobile_placeholder": mobile_placeholder,
         "cli_config_synced": sync_cli_config,
@@ -902,28 +986,37 @@ def run_bootstrap(
             "config_linked": inst["config_linked"],
         }
 
-    logged_in = False
-    auth_reason: str | None = None
     with cli_ctx.create_client() as client:
-        health = client.health_check()
-        if health["http_reachable"]:
-            try:
-                client.account.query_margin_fund_info(ExchangeType.K)
-                logged_in = True
-            except AuthError as exc:
-                auth_reason = exc.subtype
-            except GatewayError as exc:
-                auth_reason = exc.subtype
+        diag = probe_gateway_channels(client, gateway_dir=Path(gw_payload["install_dir"]))
+    health = diag["health"]
+    logged_in = bool(diag["logged_in"])
+    auth_reason = diag["auth_reason"]
+    market_data_ok = bool(diag["market_data_ok"])
 
-    if health["http_reachable"] and logged_in:
+    if health["http_reachable"] and logged_in and market_data_ok:
         stage = "ready"
+    elif health["http_reachable"] and logged_in:
+        stage = "degraded"
     elif health["http_reachable"]:
         stage = "need_trade_login"
     else:
         stage = "need_gateway_start"
 
     human_actions: list[dict[str, str]] = []
-    if stage != "ready":
+    if stage == "degraded":
+        human_actions.append(
+            {
+                "step": "inspect_quote_channel",
+                "title": "Inspect degraded market-data channel (trade channel is healthy)",
+                "command": "huasheng gateway logs --level WARNING -n 50",
+                "detail": (
+                    "Trade routes and `huasheng portfolio` (via pure-Huasheng position_fallback) "
+                    "still work. Check WARNING logs; if `10009:login overtime or invalid` "
+                    "persists, run `huasheng onboard` to refresh Gateway login cache."
+                ),
+            }
+        )
+    elif stage != "ready":
         if not health["http_reachable"]:
             ip_note = (
                 f" and add `{public_ip}` to the IP whitelist"
@@ -964,6 +1057,9 @@ def run_bootstrap(
     payload: dict[str, Any] = {
         "stage": stage,
         "ready": stage == "ready",
+        "trade_ready": bool(health["http_reachable"] and logged_in),
+        "market_data_ready": market_data_ok,
+        "channels": diag["channels"],
         "keys": {
             "created": key_info["created"],
             "public_key_path": key_info["public_key_path"],
@@ -1040,24 +1136,18 @@ def doctor_cmd(
         remember_password = xml_fields.get("rememberPassword") == "1"
         password_cached = bool(xml_fields.get("rememberPasswordCache"))
 
-        logged_in = False
-        auth_reason: str | None = None
         with cli_ctx.create_client() as client:
             cfg = client.config
-            health = client.health_check()
-            if health["http_reachable"]:
-                try:
-                    client.transport.post(
-                        Routes.TRADE_QUERY_MARGIN_FUND_INFO,
-                        {"exchangeType": ExchangeType.K.value},
-                        allow_auto_login=False,
-                    )
-                    logged_in = True
-                except (AuthError, GatewayError, UpstreamError) as exc:
-                    auth_reason = exc.subtype
+            diag = probe_gateway_channels(client, gateway_dir=gw_install_dir)
+        health = diag["health"]
+        logged_in = bool(diag["logged_in"])
+        auth_reason = diag["auth_reason"]
+        market_data_ok = bool(diag["market_data_ok"])
 
-        if health["http_reachable"] and logged_in:
+        if health["http_reachable"] and logged_in and market_data_ok:
             stage = "ready"
+        elif health["http_reachable"] and logged_in:
+            stage = "degraded"
         elif health["http_reachable"]:
             stage = "need_trade_login"
         elif config_exists or private_key_exists or gateway_config_exists:
@@ -1092,6 +1182,12 @@ def doctor_cmd(
             "tcp_reachable": health["tcp_reachable"],
             "logged_in": logged_in,
             "auth_reason": auth_reason,
+            "trade_channel_ok": bool(diag["trade_channel_ok"]),
+            "market_data_ok": market_data_ok,
+            "market_data_pull_ok": bool(diag["market_data_pull_ok"]),
+            "market_data_push_ok": diag["market_data_push_ok"],
+            "market_data_reason": diag["market_data_reason"],
+            "market_data_message": diag["market_data_message"],
         }
         if detect_ip:
             checks["public_egress_ip"] = detect_public_ip()
@@ -1099,6 +1195,9 @@ def doctor_cmd(
         payload: dict[str, Any] = {
             "stage": stage,
             "ready": stage == "ready",
+            "trade_ready": bool(health["http_reachable"] and logged_in),
+            "market_data_ready": market_data_ok,
+            "channels": diag["channels"],
             "cli_version": __version__,
             "platform": sys.platform,
             "python_version": platform.python_version(),
@@ -1249,6 +1348,21 @@ def setup_gateway_config(
         "--remember-password/--no-remember-password",
         help="Enable Gateway password cache so restarts after initial SMS binding auto-login.",
     ),
+    log_level: str | None = typer.Option(
+        None,
+        "--log-level",
+        help="Gateway log level: 0/INFO, 1/WARNING, 2/ERROR, or 3/FATAL.",
+    ),
+    log_cleaner: int | None = typer.Option(
+        None,
+        "--log-cleaner",
+        help="Auto-delete Gateway logs older than N days (>= 1; Gateway default is 15).",
+    ),
+    retry_connect_time: int | None = typer.Option(
+        None,
+        "--retry-connect-time",
+        help="Reconnect timeout in seconds before Gateway exits (>= 30; CLI default is 300).",
+    ),
     sync_cli_config: bool = typer.Option(
         True,
         "--sync-cli-config/--no-sync-cli-config",
@@ -1277,6 +1391,9 @@ def setup_gateway_config(
             http_port=http_port,
             tcp_port=tcp_port,
             remember_password=remember_password,
+            log_level=log_level,
+            log_cleaner=log_cleaner,
+            retry_connect_time=retry_connect_time,
             sync_cli_config=sync_cli_config,
             force=force,
         )

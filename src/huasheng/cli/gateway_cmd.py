@@ -10,12 +10,12 @@ import signal
 import subprocess
 import sys
 import time
-from collections import deque
 from pathlib import Path
 from typing import Any
 
 import typer
 
+from huasheng.cli.diagnostics import probe_gateway_channels, read_tail_lines
 from huasheng.cli.output import CliContext, emit_error, get_cli_context, run_cli_action
 from huasheng.cli.setup_cmd import (
     GATEWAY_BINARY_NAME,
@@ -36,7 +36,8 @@ DEFAULT_TMUX_SESSION = "huasheng-gateway"
 SYSTEMD_UNIT_NAME = "huasheng-gateway.service"
 
 _SENSITIVE_KV_RE = re.compile(
-    r"(?i)\b(password|passwd|trade_?pin|rememberPasswordCache|private_?key|mobile)\b"
+    r"(?i)\b(password|passwd|trade_?pin|rememberPasswordCache|private_?key|mobile"
+    r"|token|encryptedKey|deviceNo|sid|sign)\b"
     r"([\"']?\s*[:=]\s*)"
     r"(\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
 )
@@ -549,24 +550,25 @@ def gateway_status(
         systemd_installed = unit_path.is_file()
         systemd_active = _is_systemd_active() if systemd_installed else False
 
-        logged_in = False
-        auth_reason: str | None = None
         with cli_ctx.create_client() as client:
             cfg = client.config
-            health = client.health_check()
-            if health["http_reachable"]:
-                try:
-                    client.transport.post(
-                        Routes.TRADE_QUERY_MARGIN_FUND_INFO,
-                        {"exchangeType": ExchangeType.K.value},
-                        allow_auto_login=False,
-                    )
-                    logged_in = True
-                except (AuthError, GatewayError, UpstreamError) as exc:
-                    auth_reason = exc.subtype
+            diag = probe_gateway_channels(client, gateway_dir=target_dir)
+        health = diag["health"]
+        logged_in = bool(diag["logged_in"])
+        auth_reason = diag["auth_reason"]
+        market_data_ok = bool(diag["market_data_ok"])
+        if health["http_reachable"] and logged_in and market_data_ok:
+            overall_status = "ready"
+        elif health["http_reachable"] and logged_in:
+            overall_status = "degraded"
+        elif health["http_reachable"]:
+            overall_status = "need_trade_login"
+        else:
+            overall_status = "stopped"
 
         pin_saved, pin_source = has_saved_trade_pin(state_dir=cfg.state_dir)
         payload: dict[str, Any] = {
+            "overall_status": overall_status,
             "install_dir": str(target_dir),
             "binary_path": str(binary_path),
             "installed": binary_path.is_file(),
@@ -592,6 +594,13 @@ def gateway_status(
             "tcp_reachable": health["tcp_reachable"],
             "logged_in": logged_in,
             "auth_reason": auth_reason,
+            "trade_channel_ok": bool(diag["trade_channel_ok"]),
+            "market_data_ok": market_data_ok,
+            "market_data_pull_ok": bool(diag["market_data_pull_ok"]),
+            "market_data_push_ok": diag["market_data_push_ok"],
+            "market_data_reason": diag["market_data_reason"],
+            "market_data_message": diag["market_data_message"],
+            "channels": diag["channels"],
         }
         return payload, cfg.env, False, 1
 
@@ -755,12 +764,9 @@ def gateway_logs(
                 details={"install_dir": str(target_dir), "level": level_clean},
             )
 
-        tail_lines: deque[str] = deque(maxlen=lines)
-        with log_file.open("r", encoding="utf-8", errors="replace") as fh:
-            for raw_line in fh:
-                tail_lines.append(sanitize_log_line(raw_line.rstrip("\r\n")))
-
-        result_lines = list(tail_lines)
+        result_lines = [
+            sanitize_log_line(raw_line) for raw_line in read_tail_lines(log_file, lines)
+        ]
         payload: dict[str, Any] = {
             "log_file": str(log_file.resolve()),
             "level": level_clean,
@@ -777,13 +783,17 @@ def _render_systemd_unit(target_dir: Path, binary_path: Path) -> str:
         "[Unit]\n"
         "Description=Huasheng OpenAPI Gateway (HSOpenAPIGateway)\n"
         "After=network-online.target\n"
-        "Wants=network-online.target\n\n"
+        "Wants=network-online.target\n"
+        "StartLimitIntervalSec=300\n"
+        "StartLimitBurst=10\n\n"
         "[Service]\n"
         "Type=simple\n"
         f"WorkingDirectory={target_dir}\n"
         f"ExecStart={binary_path}\n"
         "Restart=on-failure\n"
-        "RestartSec=5\n\n"
+        "RestartSec=5\n"
+        "TimeoutStopSec=15\n"
+        "KillSignal=SIGTERM\n\n"
         "[Install]\n"
         "WantedBy=default.target\n"
     )
