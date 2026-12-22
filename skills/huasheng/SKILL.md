@@ -49,7 +49,7 @@ Even when a user only sends one sentence (e.g. "帮我查下华盛通持仓，�
 1. **Discover exact flags via `--help`**: Run `huasheng --help` or `huasheng <command> --help` whenever unsure of options. Never guess flags.
 2. **Always pass `--format json` in AI calls**: On `--format json`, check `ok == true` (or exit code `0`) for success—**never** check `code == 0` (success envelopes have no top-level `code`). See [`references/output-and-safety.md`](references/output-and-safety.md).
 3. **Exit code `10` (`confirmation_required`) is a safety gate, NOT an error**:
-   - Every live mutating command (`order buy|sell|place|modify|cancel|batch-cancel|cancel-all`, `algo place|modify|cancel|cancel-sub|action`, `futures place|modify|cancel`, or mutating `raw`) exits `10` unless `--dry-run`, `--yes`, or `--confirm <TOKEN>` is passed.
+   - Every live mutating command (`order buy|sell|place|take-profit|stop-loss|trailing-stop|modify|cancel|batch-cancel|cancel-all`, `algo place|modify|cancel|cancel-sub|action`, `futures place|modify|cancel`, or mutating `raw`) exits `10` unless `--dry-run`, `--yes`, or `--confirm <TOKEN>` is passed.
    - **Workflow**: Run `--dry-run` first to validate and obtain a preview + `confirm_token` → present `action`, `risk`, symbol/side/qty/price, and warnings to the user → **wait for explicit user approval** → re-run with `--confirm <TOKEN>` (or `--yes`).
    - **NEVER** silently append `--yes` or `--confirm` without explicit user confirmation.
 4. **Never retry an `AmbiguousOrderError` blindly**: If a live order submission/modification/cancellation times out or drops (`error.type == "ambiguous_order"`), query `huasheng order list` / `huasheng order executions` (or `algo list` / `futures orders`) before resubmitting.
@@ -119,8 +119,10 @@ huasheng --format json positions --market all
 huasheng --format json order list --market all
 
 # 4. Safe Order Execution (--dry-run -> Explicit User Approval -> --confirm)
+huasheng --format json order types --market all        # Offline order-type & conditional matrix
 huasheng --format json order buy 00700.HK --qty 100 --price 400.00 --type limit --dry-run
 huasheng --format json order buy 00700.HK --qty 100 --price 400.00 --type limit --confirm <TOKEN>
+huasheng --format json order stop-loss AAPL.US --qty 10 --trigger 190.00 --market-order --valid-days 7 --dry-run
 ```
 
 ---

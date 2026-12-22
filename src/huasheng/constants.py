@@ -194,6 +194,10 @@ class StatusCode(StrEnum):
     INVALID_PARAM = "1016"
     CONNECT_FAILED = "1017"
     RECONNECTING = "1018"
+    TRADE_LOGIN_OVERTIME = "112"
+    BIZ_PARAM_ERROR = "2001"
+    BIZ_PARAM_LIMIT_ERROR = "2002"
+    BIZ_PROCESS_FAIL = "9999"
     FUTURES_LOGIN_TIMEOUT = "20033"
     PRODUCT_QUERY_FAILED = "40001"
     CONTRACT_QUERY_FAILED = "40002"
@@ -213,11 +217,18 @@ AUTH_STATUS_CODES: frozenset[str] = frozenset(
         StatusCode.NOT_LOGGED_IN,
         StatusCode.KICKED_OFFLINE,
         StatusCode.LOGIN_TIMEOUT,
+        StatusCode.TRADE_LOGIN_OVERTIME,
         StatusCode.FUTURES_LOGIN_TIMEOUT,
     }
 )
 
-VALIDATION_STATUS_CODES: frozenset[str] = frozenset({StatusCode.INVALID_PARAM})
+VALIDATION_STATUS_CODES: frozenset[str] = frozenset(
+    {
+        StatusCode.INVALID_PARAM,
+        StatusCode.BIZ_PARAM_ERROR,
+        StatusCode.BIZ_PARAM_LIMIT_ERROR,
+    }
+)
 
 
 class ExchangeType(StrEnum):
@@ -431,7 +442,13 @@ class QueryType(IntEnum):
 
 
 class EntrustBs(StrEnum):
-    """Order side (entrustBs)."""
+    """Order side (`entrustBs`) per official Huasheng OpenAPI docs.
+
+    - ``BUY = "1"``: 多头开仓 (long buy)
+    - ``SELL = "2"``: 多头平仓 (long sell)
+    - ``SHORT_SELL = "3"``: 空头平仓 (short close / buy-to-cover; historical enum name kept)
+    - ``SHORT_BUY = "4"``: 空头开仓 (short open / sell-short; historical enum name kept)
+    """
 
     BUY = "1"
     SELL = "2"
@@ -453,7 +470,9 @@ class EntrustType(StrEnum):
     MARKET = "5"
     DARK = "6"
     ODD_LOT = "7"
+    ICEBERG_MARKET = "8"
     ICEBERG_LIMIT = "9"
+    HIDE_MARKET = "10"
     HIDE_LIMIT = "11"
 
     COND_STOP_PROFIT_POINT = "31"
@@ -478,6 +497,13 @@ class SessionType(StrEnum):
 
 
 class CondTrackType(StrEnum):
+    """Conditional tracking mode (`condTrackType`).
+
+    - ``PERCENTAGE = "1"``: 百分比 (valid for trailing stop orders 35/36)
+    - ``PRICE = "2"``: 价差 (price spread; valid for trailing stop orders 35/36)
+    - ``FIX_PRICE = "3"``: 价格 (appears in query responses only; do not send on placement)
+    """
+
     PERCENTAGE = "1"
     PRICE = "2"
     FIX_PRICE = "3"

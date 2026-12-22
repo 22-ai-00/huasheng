@@ -12,7 +12,7 @@
 |---|---|---|
 | **查行情 / 期权** | “帮我看下腾讯、苹果和茅台现价，再查下苹果本周看涨期权” | `huasheng quote 00700.HK AAPL.US 600519.SH` / `huasheng options chain AAPL.US` |
 | **看持仓 / 资产** | “查一下我华盛通账户总资产、可用购买力和实时盈亏” | `huasheng portfolio --market all --base HKD` |
-| **安全下单 / 改撤单** | “按 400 港元先预演买 100 股腾讯，确认后再提交” | `huasheng order buy 00700.HK --qty 100 --price 400 --dry-run` |
+| **安全下单 / 条件单 / 改撤单** | “按 400 港元先预演买 100 股腾讯；查下美股支持的条件单并挂止损单” | `huasheng order types` / `order buy --dry-run` / `order take-profit\|stop-loss\|trailing-stop` |
 | **算法单 / 期货 / 实时流** | “下一笔美股 TWAP 拆单 / 看恒指主连持仓 / 监听实时成交” | `huasheng algo place` / `huasheng futures positions` / `huasheng stream watch` |
 
 > 支持标准 `<CODE>.<MARKET>` 格式：`00700.HK`（港股）、`AAPL.US`（美股/期权）、`600519.SH` / `000001.SZ`（A 股通）、`HSI2506.HK` / `MNQ2506`（港美期货）。完整 54 个接口清单见 [docs/API_COVERAGE.md](docs/API_COVERAGE.md)。

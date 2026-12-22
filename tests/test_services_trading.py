@@ -346,18 +346,39 @@ def test_trading_service_pre_trade_guardrails(
         )
         assert dev_ok.valid is True
 
-        # 5. Market orders allow empty/zero price and pass lastPrice to TradeQueryMaxAvailableAsset
+        # 5. HK rejects market order (5); US market orders allow empty/zero price
+        # and pass lastPrice to TradeQueryMaxAvailableAsset
         mock_gateway.reset()
+        with pytest.raises(ValidationError) as hk_mkt_exc:
+            svc.validate_order(
+                symbol="00700.HK",
+                side="buy",
+                quantity=100,
+                price="",
+                entrust_type=EntrustType.MARKET,
+            )
+        assert hk_mkt_exc.value.code == "UNSUPPORTED_ORDER_TYPE_FOR_MARKET"
+
+        mock_gateway.enqueue_response(
+            Routes.HQ_BASIC_QOT,
+            data={
+                "basicQot": [
+                    _mock_quote(
+                        "AAPL", DataType.US_STOCK, last_price=220.0, last_close=218.0, lot_size=0
+                    )
+                ]
+            },
+        )
         mkt_res = svc.validate_order(
-            symbol="00700.HK",
+            symbol="AAPL.US",
             side="buy",
-            quantity=100,
+            quantity=10,
             price="",
             entrust_type=EntrustType.MARKET,
         )
         assert mkt_res.price == ""
         max_reqs = mock_gateway.requests_for(Routes.TRADE_QUERY_MAX_AVAILABLE_ASSET)
-        assert max_reqs[-1].params["entrustPrice"] == "400.0"
+        assert max_reqs[-1].params["entrustPrice"] == "220.0"
 
         # 6. Insufficient buying power / sellable qty
         mock_gateway.enqueue_response(
@@ -492,23 +513,43 @@ def test_trading_service_convenience_helpers(
 
         assert svc.buy_limit("00700.HK", 100, "400").entrust_id == "E-10001"  # type: ignore[union-attr]
         assert svc.sell_limit("00700.HK", 100, "400").entrust_id == "E-10001"  # type: ignore[union-attr]
-        assert svc.buy_market("00700.HK", 100).entrust_id == "E-10001"  # type: ignore[union-attr]
-        assert svc.sell_market("00700.HK", 100).entrust_id == "E-10001"  # type: ignore[union-attr]
 
+        us_quote = {
+            "basicQot": [
+                _mock_quote(
+                    "AAPL", DataType.US_STOCK, last_price=220.0, last_close=218.0, lot_size=0
+                )
+            ]
+        }
+        mock_gateway.enqueue_response(Routes.HQ_BASIC_QOT, data=us_quote)
+        assert svc.buy_market("AAPL.US", 10).entrust_id == "E-10001"  # type: ignore[union-attr]
+        mock_gateway.enqueue_response(Routes.HQ_BASIC_QOT, data=us_quote)
+        assert svc.sell_market("AAPL.US", 10).entrust_id == "E-10001"  # type: ignore[union-attr]
+
+        mock_gateway.enqueue_response(Routes.HQ_BASIC_QOT, data=us_quote)
         sp = svc.place_stop_profit("AAPL.US", 10, "250", limit_price="249")
+        mock_gateway.enqueue_response(Routes.HQ_BASIC_QOT, data=us_quote)
         sl = svc.place_stop_loss("AAPL.US", 10, "200")
+        mock_gateway.enqueue_response(Routes.HQ_BASIC_QOT, data=us_quote)
         ts = svc.place_trailing_stop("AAPL.US", 10, "5")
         assert sp.entrust_id == "E-10001"  # type: ignore[union-attr]
         assert sl.entrust_id == "E-10001"  # type: ignore[union-attr]
         assert ts.entrust_id == "E-10001"  # type: ignore[union-attr]
 
-        # Verify conditional entrust types sent on wire
+        # Verify conditional entrust types & condTrackType/validDays sent on wire
         entrust_reqs = mock_gateway.requests_for(Routes.TRADE_ENTRUST)
-        assert [r.params["entrustType"] for r in entrust_reqs[-3:]] == [
+        cond_reqs = entrust_reqs[-3:]
+        assert [r.params["entrustType"] for r in cond_reqs] == [
             EntrustType.COND_STOP_PROFIT_POINT.value,
             EntrustType.COND_STOP_LOSS_MARKET.value,
             EntrustType.COND_TRACK_STOP_LOSS_MARKET.value,
         ]
+        assert "condTrackType" not in cond_reqs[0].params
+        assert cond_reqs[0].params["validDays"] == "1"
+        assert "condTrackType" not in cond_reqs[1].params
+        assert cond_reqs[1].params["validDays"] == "1"
+        assert cond_reqs[2].params["condTrackType"] == "1"
+        assert cond_reqs[2].params["validDays"] == "1"
 
         assert svc.modify_order("E-10001", "00700.HK", 100, "405").entrust_id == "E-10001"  # type: ignore[union-attr]
         assert svc.cancel_order("E-10001", "00700.HK").entrust_id == "E-10001"  # type: ignore[union-attr]
