@@ -603,3 +603,298 @@ def test_gateway_logs_fast_tail_and_extended_redaction(
     assert "token=***" in lines[1]
     assert "encryptedKey=***" in lines[1]
     assert "<rememberPasswordCache>***</rememberPasswordCache>" in lines[3]
+
+
+def test_market_service_quotes_batch_partial_subscribe_failure_and_edge_cases(
+    mock_gateway: MockGateway,
+    gateway_config: HuashengConfig,
+) -> None:
+    # Partial BasicQot after Subscribe failure must preserve live items and surface error
+    mock_gateway.set_route_handler(
+        Routes.HQ_SUBSCRIBE,
+        lambda _req: MockHttpBehavior(ok=False, err="网络连接断开（WaitForInit）"),
+    )
+    mock_gateway.set_route_data(
+        Routes.HQ_BASIC_QOT,
+        {
+            "basicQot": [
+                _mock_quote("NVDA", DataType.US_STOCK, last_price=145.0, last_close=140.0)
+            ]
+        },
+    )
+    with HuashengClient(gateway_config) as client:
+        batch = client.market_service.quotes_batch(["NVDA.US", "ANT.US"])
+        assert [item.symbol for item in batch.items] == ["NVDA.US"]
+        assert batch.items[0].price_source == "live_quote"
+        assert batch.items[0].last_price == 145.0
+        assert batch.missing_symbols == ["ANT.US"]
+        assert batch.has_channel_failure is True
+        assert batch.degraded is True
+        assert batch.primary_error is not None
+        assert batch.primary_error.subtype == "channel_disconnected"
+
+        with pytest.raises(UpstreamError) as exc_info:
+            client.market_service.quotes(["NVDA.US", "ANT.US"])
+        assert exc_info.value.subtype == "channel_disconnected"
+        assert exc_info.value.details["missing_symbols"] == ["ANT.US"]
+        assert exc_info.value.details["returned_symbols"] == ["NVDA.US"]
+        assert exc_info.value.details["partial"] is True
+
+        # Duplicate requested symbols with 1 returned item should not be treated as missing
+        dup_batch = client.market_service.quotes_batch(["NVDA.US", "NVDA.US"])
+        assert [item.symbol for item in dup_batch.items] == ["NVDA.US"]
+        assert dup_batch.missing_symbols == []
+        assert dup_batch.has_channel_failure is False
+        assert dup_batch.degraded is False
+        dup_items = client.market_service.quotes(["NVDA.US", "NVDA.US"])
+        assert len(dup_items) == 1
+        assert dup_items[0].symbol == "NVDA.US"
+
+    # Subscribe failure + ALL requested symbols returned -> succeeds cleanly
+    mock_gateway.set_route_data(
+        Routes.HQ_BASIC_QOT,
+        {
+            "basicQot": [
+                _mock_quote("NVDA", DataType.US_STOCK, last_price=145.0, last_close=140.0),
+                _mock_quote("ANT", DataType.US_STOCK, last_price=152.0, last_close=150.0),
+            ]
+        },
+    )
+    with HuashengClient(gateway_config) as client:
+        full_sub_err = client.market_service.quotes_batch(["NVDA.US", "ANT.US"])
+        assert [item.symbol for item in full_sub_err.items] == ["NVDA.US", "ANT.US"]
+        assert full_sub_err.missing_symbols == []
+        assert full_sub_err.has_channel_failure is False
+        assert full_sub_err.degraded is False
+        assert len(client.market_service.quotes(["NVDA.US", "ANT.US"])) == 2
+
+    # Subscribe failure + ZERO returned -> raises channel_disconnected
+    mock_gateway.set_route_data(Routes.HQ_BASIC_QOT, {"basicQot": []})
+    with HuashengClient(gateway_config) as client:
+        empty_batch = client.market_service.quotes_batch(["NVDA.US", "ANT.US"])
+        assert empty_batch.items == []
+        assert empty_batch.missing_symbols == ["NVDA.US", "ANT.US"]
+        assert empty_batch.has_channel_failure is True
+        with pytest.raises(UpstreamError) as empty_exc:
+            client.market_service.quotes(["NVDA.US", "ANT.US"])
+        assert empty_exc.value.subtype == "channel_disconnected"
+        assert empty_exc.value.details["missing_symbols"] == ["NVDA.US", "ANT.US"]
+
+    # Normal full return (Subscribe OK + BasicQot full)
+    mock_gateway.set_route_handler(
+        Routes.HQ_SUBSCRIBE,
+        lambda _req: MockHttpBehavior(ok=True, data={"result": 1}),
+    )
+    mock_gateway.set_route_data(
+        Routes.HQ_BASIC_QOT,
+        {
+            "basicQot": [
+                _mock_quote("NVDA", DataType.US_STOCK, last_price=145.0, last_close=140.0),
+                _mock_quote("ANT", DataType.US_STOCK, last_price=152.0, last_close=150.0),
+            ]
+        },
+    )
+    with HuashengClient(gateway_config) as client:
+        ok_batch = client.market_service.quotes_batch(["NVDA.US", "ANT.US"])
+        assert [item.symbol for item in ok_batch.items] == ["NVDA.US", "ANT.US"]
+        assert ok_batch.missing_symbols == []
+        assert ok_batch.has_channel_failure is False
+        assert ok_batch.degraded is False
+        assert all(item.price_source == "live_quote" for item in ok_batch.items)
+
+
+def test_cli_quote_partial_subscribe_failure_held_unheld_zero_and_normal(
+    mock_gateway: MockGateway,
+    isolated_huasheng_dirs: dict[str, Path],
+) -> None:
+    mock_gateway.set_route_data(
+        Routes.TRADE_QUERY_HOLDS_LIST,
+        {
+            "holdsList": [
+                {
+                    "stockCode": "ANT",
+                    "exchangeType": "P",
+                    "currentAmount": "10",
+                    "enableAmount": "10",
+                    "costPrice": "140.00",
+                    "lastPrice": "152.50",
+                    "marketValue": "1525.00",
+                }
+            ]
+        },
+    )
+    flags = _base_flags(mock_gateway)
+
+    # (a) Subscribe fails + BasicQot returns only NVDA.US + missing ANT.US IS held
+    mock_gateway.set_route_handler(
+        Routes.HQ_SUBSCRIBE,
+        lambda _req: MockHttpBehavior(ok=False, err="网络连接断开（WaitForInit）"),
+    )
+    mock_gateway.set_route_data(
+        Routes.HQ_BASIC_QOT,
+        {
+            "basicQot": [
+                _mock_quote("NVDA", DataType.US_STOCK, last_price=145.0, last_close=140.0)
+            ]
+        },
+    )
+    held_res = _run_cli([*flags, "quote", "NVDA.US", "ANT.US"])
+    assert held_res.returncode == 0, held_res.stderr
+    held_env = json.loads(held_res.stdout)
+    assert held_env["ok"] is True
+    assert held_env["meta"]["count"] == 2
+    assert held_env["meta"]["degraded"] is True
+    assert "missing_symbols" not in held_env["meta"]
+    assert [row["symbol"] for row in held_env["data"]] == ["NVDA.US", "ANT.US"]
+    assert held_env["data"][0]["price_source"] == "live_quote"
+    assert held_env["data"][0]["last_price"] == 145.0
+    assert held_env["data"][1]["price_source"] == "position_fallback"
+    assert held_env["data"][1]["last_price"] == 152.5
+    assert any("WaitForInit" in w for w in held_env["meta"]["warnings"])
+    assert any("position_fallback" in w for w in held_env["meta"]["warnings"])
+
+    # Reversed request order preserves requested ordering
+    rev_res = _run_cli([*flags, "quote", "ANT.US", "NVDA.US"])
+    assert rev_res.returncode == 0, rev_res.stderr
+    rev_env = json.loads(rev_res.stdout)
+    assert [row["symbol"] for row in rev_env["data"]] == ["ANT.US", "NVDA.US"]
+    assert rev_env["data"][0]["price_source"] == "position_fallback"
+    assert rev_env["data"][1]["price_source"] == "live_quote"
+
+    # (b) Subscribe fails + BasicQot returns only NVDA.US + missing MSFT.US NOT held
+    unheld_partial = _run_cli([*flags, "quote", "NVDA.US", "MSFT.US"])
+    assert unheld_partial.returncode == 0, unheld_partial.stderr
+    up_env = json.loads(unheld_partial.stdout)
+    assert up_env["ok"] is True
+    assert up_env["meta"]["count"] == 1
+    assert up_env["data"][0]["symbol"] == "NVDA.US"
+    assert up_env["data"][0]["price_source"] == "live_quote"
+    assert up_env["meta"]["degraded"] is True
+    assert up_env["meta"]["missing_symbols"] == ["MSFT.US"]
+    assert any("WaitForInit" in w for w in up_env["meta"]["warnings"])
+    assert any("MSFT.US" in w for w in up_env["meta"]["warnings"])
+
+    no_fb_partial = _run_cli([*flags, "quote", "NVDA.US", "MSFT.US", "--no-position-fallback"])
+    assert no_fb_partial.returncode == 1
+    err_obj = json.loads(no_fb_partial.stderr)["error"]
+    assert err_obj["subtype"] == "channel_disconnected"
+    assert err_obj["details"]["missing_symbols"] == ["MSFT.US"]
+    assert err_obj["details"]["returned_symbols"] == ["NVDA.US"]
+    assert err_obj["details"]["partial"] is True
+
+    # Mixed 3-symbol batch: held fallback + live + unheld missing
+    mixed_res = _run_cli([*flags, "quote", "ANT.US", "NVDA.US", "MSFT.US"])
+    assert mixed_res.returncode == 0, mixed_res.stderr
+    mixed_env = json.loads(mixed_res.stdout)
+    assert mixed_env["meta"]["count"] == 2
+    assert [row["symbol"] for row in mixed_env["data"]] == ["ANT.US", "NVDA.US"]
+    assert mixed_env["data"][0]["price_source"] == "position_fallback"
+    assert mixed_env["data"][1]["price_source"] == "live_quote"
+    assert mixed_env["meta"]["degraded"] is True
+    assert mixed_env["meta"]["missing_symbols"] == ["MSFT.US"]
+    assert any("WaitForInit" in w for w in mixed_env["meta"]["warnings"])
+    assert any("position_fallback" in w for w in mixed_env["meta"]["warnings"])
+    assert any("MSFT.US" in w for w in mixed_env["meta"]["warnings"])
+
+    # (c) Subscribe fails + BasicQot returns empty list
+    mock_gateway.set_route_data(Routes.HQ_BASIC_QOT, {"basicQot": []})
+    zero_held = _run_cli([*flags, "quote", "ANT.US", "MSFT.US"])
+    assert zero_held.returncode == 0, zero_held.stderr
+    zh_env = json.loads(zero_held.stdout)
+    assert zh_env["meta"]["count"] == 1
+    assert zh_env["data"][0]["symbol"] == "ANT.US"
+    assert zh_env["data"][0]["price_source"] == "position_fallback"
+    assert zh_env["meta"]["degraded"] is True
+    assert zh_env["meta"]["missing_symbols"] == ["MSFT.US"]
+    assert any("WaitForInit" in w for w in zh_env["meta"]["warnings"])
+
+    zero_unheld = _run_cli([*flags, "quote", "MSFT.US"])
+    assert zero_unheld.returncode == 1
+    assert json.loads(zero_unheld.stderr)["error"]["subtype"] == "channel_disconnected"
+
+    zero_no_fb = _run_cli([*flags, "quote", "ANT.US", "--no-position-fallback"])
+    assert zero_no_fb.returncode == 1
+    assert json.loads(zero_no_fb.stderr)["error"]["subtype"] == "channel_disconnected"
+
+    # (d) Normal full return -> no degraded, no warnings, no missing_symbols
+    mock_gateway.set_route_handler(
+        Routes.HQ_SUBSCRIBE,
+        lambda _req: MockHttpBehavior(ok=True, data={"result": 1}),
+    )
+    mock_gateway.set_route_data(
+        Routes.HQ_BASIC_QOT,
+        {
+            "basicQot": [
+                _mock_quote("NVDA", DataType.US_STOCK, last_price=145.0, last_close=140.0),
+                _mock_quote("ANT", DataType.US_STOCK, last_price=152.0, last_close=150.0),
+            ]
+        },
+    )
+    ok_res = _run_cli([*flags, "quote", "NVDA.US", "ANT.US"])
+    assert ok_res.returncode == 0, ok_res.stderr
+    ok_env = json.loads(ok_res.stdout)
+    assert ok_env["ok"] is True
+    assert ok_env["meta"]["count"] == 2
+    assert [row["symbol"] for row in ok_env["data"]] == ["NVDA.US", "ANT.US"]
+    assert all(row["price_source"] == "live_quote" for row in ok_env["data"])
+    assert "degraded" not in ok_env["meta"]
+    assert "warnings" not in ok_env["meta"]
+    assert "missing_symbols" not in ok_env["meta"]
+
+
+def test_portfolio_partial_subscribe_failure_keeps_live_and_flags_channel_degraded(
+    mock_gateway: MockGateway,
+    gateway_config: HuashengConfig,
+) -> None:
+    mock_gateway.set_route_data(
+        Routes.TRADE_QUERY_HOLDS_LIST,
+        {
+            "holdsList": [
+                {
+                    "stockCode": "NVDA",
+                    "stockName": "NVIDIA",
+                    "exchangeType": "P",
+                    "currentAmount": "10",
+                    "enableAmount": "10",
+                    "costPrice": "120.00",
+                    "lastPrice": "100.00",
+                    "marketValue": "1000.00",
+                },
+                {
+                    "stockCode": "ANT",
+                    "stockName": "ANT",
+                    "exchangeType": "P",
+                    "currentAmount": "10",
+                    "enableAmount": "10",
+                    "costPrice": "140.00",
+                    "lastPrice": "152.50",
+                    "marketValue": "1525.00",
+                },
+            ]
+        },
+    )
+    mock_gateway.set_route_handler(
+        Routes.HQ_SUBSCRIBE,
+        lambda _req: MockHttpBehavior(ok=False, err="网络连接断开（WaitForInit）"),
+    )
+    mock_gateway.set_route_data(
+        Routes.HQ_BASIC_QOT,
+        {
+            "basicQot": [
+                _mock_quote("NVDA", DataType.US_STOCK, last_price=145.0, last_close=140.0)
+            ]
+        },
+    )
+
+    with HuashengClient(gateway_config) as client:
+        summary = client.portfolio_service.portfolio_summary(markets=["US"], base_currency="USD")
+
+    assert summary.quote_channel_ok is False
+    assert summary.degraded is True
+    by_sym = {p.symbol: p for p in summary.positions}
+    assert by_sym["NVDA.US"].price_source == "live_quote"
+    assert by_sym["NVDA.US"].live_price == 145.0
+    assert by_sym["ANT.US"].price_source == "position_fallback"
+    assert by_sym["ANT.US"].live_price == 152.5
+    assert any("WaitForInit" in w for w in summary.warnings)
+    assert any("position_fallback" in w for w in summary.warnings)

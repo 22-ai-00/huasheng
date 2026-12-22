@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -85,6 +86,51 @@ class QuoteItem(BasicQot):
     price_source: str = "live_quote"
 
 
+@dataclass
+class QuoteBatchResult:
+    """Structured result of a batched quote query preserving partial matches and errors."""
+
+    items: list[QuoteItem]
+    requested_symbols: list[str]
+    missing_symbols: list[str] = field(default_factory=list)
+    subscribe_errors: list[UpstreamError | GatewayError] = field(default_factory=list)
+    query_errors: list[UpstreamError | GatewayError] = field(default_factory=list)
+
+    @property
+    def primary_error(self) -> UpstreamError | GatewayError | None:
+        if self.query_errors:
+            return self.query_errors[0]
+        if self.subscribe_errors:
+            return self.subscribe_errors[0]
+        return None
+
+    @property
+    def has_channel_failure(self) -> bool:
+        return self.primary_error is not None and bool(
+            self.query_errors or self.missing_symbols or not self.items
+        )
+
+    @property
+    def degraded(self) -> bool:
+        return bool(self.missing_symbols or self.has_channel_failure)
+
+    def build_error(self) -> UpstreamError | GatewayError | None:
+        """Return primary_error enriched with partial/missing symbol context."""
+        err = self.primary_error
+        if err is None:
+            return None
+        details = dict(err.details)
+        if self.missing_symbols:
+            details["missing_symbols"] = list(self.missing_symbols)
+        if self.items:
+            details["returned_symbols"] = [
+                item.symbol for item in self.items if item.symbol
+            ]
+            details["partial"] = True
+        err.details = details
+        return err
+
+
 def resolve_mkt_tm_type(
     resolved: ResolvedSymbol,
     session: str | int | MktTmType | None = None,
@@ -149,6 +195,17 @@ def _chunked(seq: Sequence[ResolvedSymbol], size: int) -> list[list[ResolvedSymb
     return [list(seq[i : i + size]) for i in range(0, len(seq), size)]
 
 
+def _pop_unmatched(
+    bucket: list[tuple[int, ResolvedSymbol]] | None,
+    matched_indices: dict[int, QuoteItem],
+) -> tuple[int, ResolvedSymbol] | None:
+    while bucket:
+        candidate = bucket.pop(0)
+        if candidate[0] not in matched_indices:
+            return candidate
+    return None
+
+
 class MarketService:
     """Ergonomic market data service over `MarketAPI`."""
 
@@ -163,19 +220,20 @@ class MarketService:
     def _should_auto_sub(self, auto_subscribe: bool | None) -> bool:
         return self._config.auto_subscribe if auto_subscribe is None else auto_subscribe
 
-    def quotes(
+    def quotes_batch(
         self,
         symbols: Sequence[str],
         *,
         session: str | int | MktTmType | None = None,
         delay: bool = False,
         auto_subscribe: bool | None = None,
-    ) -> list[QuoteItem]:
-        """Fetch batched real-time quotes for canonical symbols with optional auto-subscribe."""
+    ) -> QuoteBatchResult:
+        """Fetch batched real-time quotes while preserving partial matches and channel errors."""
         if not symbols:
             raise ValidationError("At least one symbol is required", code="MISSING_SYMBOLS")
 
         resolved_list = [parse_symbol(sym) for sym in symbols]
+        requested_symbols = [res.canonical for res in resolved_list]
         grouped: dict[int, list[tuple[int, ResolvedSymbol]]] = defaultdict(list)
         for idx, res in enumerate(resolved_list):
             mkt_tm = resolve_mkt_tm_type(res, session)
@@ -186,10 +244,12 @@ class MarketService:
 
         indexed_results: dict[int, QuoteItem] = {}
         fallback_items: list[QuoteItem] = []
+        subscribe_errors: list[UpstreamError | GatewayError] = []
+        query_errors: list[UpstreamError | GatewayError] = []
 
         for mkt_tm, pairs in grouped.items():
             group_symbols = [pair[1] for pair in pairs]
-            subscribe_error: UpstreamError | GatewayError | None = None
+            group_subscribe_error: UpstreamError | GatewayError | None = None
             if eff_auto_sub:
                 topic = (
                     HQSubscribeTopicId.BASIC_QOT_OVERNIGHT
@@ -202,20 +262,25 @@ class MarketService:
                     except (UpstreamError, GatewayError) as exc:
                         if isinstance(exc, GatewayError) and exc.subtype == "connect_failed":
                             raise
-                        subscribe_error = exc
+                        group_subscribe_error = exc
                         break
 
             returned: list[BasicQot] = []
+            group_query_error: UpstreamError | GatewayError | None = None
             for chunk in _chunked(group_symbols, _MAX_SUBSCRIBE_BATCH):
-                returned.extend(
-                    self._market.query_basic_qot(
-                        chunk,
-                        need_delay_flag=delay_flag,
-                        mkt_tm_type=mkt_tm,
+                try:
+                    returned.extend(
+                        self._market.query_basic_qot(
+                            chunk,
+                            need_delay_flag=delay_flag,
+                            mkt_tm_type=mkt_tm,
+                        )
                     )
-                )
-            if not returned and subscribe_error is not None:
-                raise subscribe_error
+                except (UpstreamError, GatewayError) as exc:
+                    if isinstance(exc, GatewayError) and exc.subtype == "connect_failed":
+                        raise
+                    group_query_error = exc
+                    break
 
             by_key: dict[tuple[int, str], list[tuple[int, ResolvedSymbol]]] = defaultdict(list)
             by_code: dict[str, list[tuple[int, ResolvedSymbol]]] = defaultdict(list)
@@ -227,10 +292,12 @@ class MarketService:
                 matched_pair: tuple[int, ResolvedSymbol] | None = None
                 if qot.security is not None:
                     key = (int(qot.security.data_type), qot.security.code.upper())
-                    if by_key.get(key):
-                        matched_pair = by_key[key].pop(0)
-                    elif by_code.get(qot.security.code.upper()):
-                        matched_pair = by_code[qot.security.code.upper()].pop(0)
+                    matched_pair = _pop_unmatched(by_key.get(key), indexed_results)
+                    if matched_pair is None:
+                        matched_pair = _pop_unmatched(
+                            by_code.get(qot.security.code.upper()),
+                            indexed_results,
+                        )
 
                 if matched_pair is None and len(pairs) == 1 and pairs[0][0] not in indexed_results:
                     matched_pair = pairs[0]
@@ -241,9 +308,66 @@ class MarketService:
                 else:
                     fallback_items.append(compute_quote_item(qot))
 
+            group_matched_canonicals = {
+                indexed_results[idx].symbol.upper()
+                for idx, _ in pairs
+                if idx in indexed_results and indexed_results[idx].symbol
+            }
+            group_missing = [
+                res.canonical
+                for idx, res in pairs
+                if idx not in indexed_results
+                and res.canonical.upper() not in group_matched_canonicals
+            ]
+
+            if group_query_error is not None:
+                query_errors.append(group_query_error)
+            if group_subscribe_error is not None and (group_missing or not returned):
+                subscribe_errors.append(group_subscribe_error)
+
+        matched_all_canonicals = {
+            item.symbol.upper() for item in indexed_results.values() if item.symbol
+        }
+        missing_symbols: list[str] = []
+        seen_missing: set[str] = set()
+        for idx, res in enumerate(resolved_list):
+            canon_upper = res.canonical.upper()
+            if idx in indexed_results or canon_upper in matched_all_canonicals:
+                continue
+            if canon_upper not in seen_missing:
+                seen_missing.add(canon_upper)
+                missing_symbols.append(res.canonical)
+
         ordered = [indexed_results[i] for i in sorted(indexed_results)]
         ordered.extend(fallback_items)
-        return ordered
+        return QuoteBatchResult(
+            items=ordered,
+            requested_symbols=requested_symbols,
+            missing_symbols=missing_symbols,
+            subscribe_errors=subscribe_errors,
+            query_errors=query_errors,
+        )
+
+    def quotes(
+        self,
+        symbols: Sequence[str],
+        *,
+        session: str | int | MktTmType | None = None,
+        delay: bool = False,
+        auto_subscribe: bool | None = None,
+    ) -> list[QuoteItem]:
+        """Fetch batched real-time quotes for canonical symbols with optional auto-subscribe."""
+        batch = self.quotes_batch(
+            symbols,
+            session=session,
+            delay=delay,
+            auto_subscribe=auto_subscribe,
+        )
+        if batch.has_channel_failure:
+            err = batch.build_error()
+            if err is not None:
+                raise err
+        return batch.items
 
     def quote(
         self,
@@ -537,6 +661,7 @@ class MarketService:
 
 __all__ = [
     "MarketService",
+    "QuoteBatchResult",
     "QuoteItem",
     "compute_quote_item",
     "resolve_mkt_tm_type",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from huasheng.services.market import (
     MarketService,
+    QuoteBatchResult,
     QuoteItem,
     compute_quote_item,
     resolve_mkt_tm_type,
@@ -34,6 +35,7 @@ __all__ = [
     "PortfolioPosition",
     "PortfolioService",
     "PortfolioSummary",
+    "QuoteBatchResult",
     "QuoteItem",
     "ReconcileResult",
     "TradingService",

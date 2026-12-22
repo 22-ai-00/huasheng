@@ -334,11 +334,15 @@ class PortfolioService:
         quote_channel_error: str | None = None
         if quote_symbols:
             try:
-                for item in self._market_service.quotes(quote_symbols):
+                batch = self._market_service.quotes_batch(quote_symbols)
+                for item in batch.items:
                     if item.symbol:
                         quotes_by_symbol[item.symbol.upper()] = item
                     if item.security is not None:
                         quotes_by_symbol.setdefault(item.security.code.upper(), item)
+                if batch.has_channel_failure and batch.primary_error is not None:
+                    quote_channel_ok = False
+                    quote_channel_error = batch.primary_error.message
             except (UpstreamError, GatewayError, AuthError) as exc:
                 if isinstance(exc, GatewayError) and exc.subtype == "connect_failed":
                     raise

@@ -47,6 +47,7 @@ def isolated_huasheng_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> d
     monkeypatch.setenv("HUASHENG_STATE_DIR", str(state_dir))
     monkeypatch.setenv("HUASHENG_PIN_STORE_BACKEND", "encrypted_file")
     monkeypatch.setenv("HUASHENG_NO_IP_DETECT", "1")
+    monkeypatch.setenv("HUASHENG_SYSTEMD_USER_DIR", str(tmp_path / "systemd-user"))
     return {
         "config_file": cfg_file,
         "config_dir": cfg_dir,
