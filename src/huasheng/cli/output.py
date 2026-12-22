@@ -148,6 +148,7 @@ def emit_success(
     count: int | None = None,
     warnings: list[str] | None = None,
     degraded: bool = False,
+    missing_symbols: list[str] | None = None,
 ) -> None:
     """Write structured success output to stdout (JSON envelope or Rich table)."""
     safe_data = redact_secrets(to_jsonable(data))
@@ -164,6 +165,8 @@ def emit_success(
             meta["degraded"] = True
         if warnings:
             meta["warnings"] = list(warnings)
+        if missing_symbols:
+            meta["missing_symbols"] = list(missing_symbols)
         envelope = {
             "ok": True,
             "data": safe_data,

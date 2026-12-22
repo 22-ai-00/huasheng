@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import typer
@@ -13,7 +14,56 @@ from huasheng.cli.output import (
     get_cli_context,
     run_cli_action,
 )
-from huasheng.errors import GatewayError, HuashengError, UpstreamError
+from huasheng.errors import GatewayError, HuashengError
+from huasheng.services.market import QuoteItem
+from huasheng.symbols import parse_symbol
+
+
+def _merge_quote_items(
+    requested_symbols: Sequence[str],
+    live_items: Sequence[QuoteItem],
+    fallback_items: Sequence[QuoteItem],
+) -> list[QuoteItem]:
+    """Merge live and position_fallback quotes in requested symbol order."""
+    by_symbol: dict[str, QuoteItem] = {}
+    unmatched_live: list[QuoteItem] = []
+    for item in live_items:
+        if item.symbol:
+            key = item.symbol.upper()
+            if key not in by_symbol:
+                by_symbol[key] = item
+            else:
+                unmatched_live.append(item)
+        else:
+            unmatched_live.append(item)
+    for item in fallback_items:
+        if item.symbol:
+            by_symbol.setdefault(item.symbol.upper(), item)
+
+    ordered: list[QuoteItem] = []
+    seen_keys: set[str] = set()
+    for sym in requested_symbols:
+        try:
+            key = parse_symbol(sym).canonical.upper()
+        except HuashengError:
+            key = sym.strip().upper()
+        if key in seen_keys:
+            continue
+        merged_item = by_symbol.get(key)
+        if merged_item is not None:
+            ordered.append(merged_item)
+            seen_keys.add(key)
+
+    for item in live_items:
+        if item.symbol and item.symbol.upper() not in seen_keys:
+            ordered.append(item)
+            seen_keys.add(item.symbol.upper())
+    for item in fallback_items:
+        if item.symbol and item.symbol.upper() not in seen_keys:
+            ordered.append(item)
+            seen_keys.add(item.symbol.upper())
+    ordered.extend(unmatched_live)
+    return ordered
 
 options_app = typer.Typer(name="options", help="Query US option expiration dates and chains.")
 
@@ -98,35 +148,109 @@ def register_market_commands(app: typer.Typer) -> None:
                 env_name = client.config.env
                 warnings: list[str] = []
                 degraded = False
-                try:
-                    items = client.market_service.quotes(
-                        symbols,
-                        session=session,
-                        delay=delay,
-                        auto_subscribe=(False if no_auto_sub else None),
-                    )
-                except (UpstreamError, GatewayError) as exc:
-                    if (
-                        not position_fallback
-                        or (isinstance(exc, GatewayError) and exc.subtype == "connect_failed")
-                    ):
-                        raise
-                    try:
-                        fallback_items, missing = client.portfolio_service.position_quotes(symbols)
-                    except HuashengError:
-                        raise exc from None
-                    if not fallback_items:
-                        raise
-                    items = fallback_items
+                batch = client.market_service.quotes_batch(
+                    symbols,
+                    session=session,
+                    delay=delay,
+                    auto_subscribe=(False if no_auto_sub else None),
+                )
+                items = list(batch.items)
+                still_missing = list(batch.missing_symbols)
+                if batch.has_channel_failure:
+                    primary_error = batch.primary_error
+                    assert primary_error is not None
+                    if not position_fallback:
+                        err = batch.build_error()
+                        assert err is not None
+                        raise err
+                    fallback_items: list[QuoteItem] = []
+                    fallback_error: HuashengError | None = None
+                    if batch.missing_symbols:
+                        try:
+                            fallback_items, still_missing = (
+                                client.portfolio_service.position_quotes(batch.missing_symbols)
+                            )
+                        except HuashengError as fb_exc:
+                            if (
+                                isinstance(fb_exc, GatewayError)
+                                and fb_exc.subtype == "connect_failed"
+                            ):
+                                raise
+                            if not batch.items:
+                                err = batch.build_error()
+                                assert err is not None
+                                raise err from None
+                            fallback_error = fb_exc
+                    items = _merge_quote_items(batch.requested_symbols, batch.items, fallback_items)
+                    if not items:
+                        err = batch.build_error()
+                        assert err is not None
+                        raise err
                     degraded = True
-                    warnings.append(
-                        f"Market data channel unavailable ({exc.message}); returned "
-                        f"{len(fallback_items)} quote(s) from Huasheng trade-channel "
-                        "position_fallback."
-                    )
-                    if missing:
+                    if batch.items and fallback_items:
                         warnings.append(
-                            f"No held position price available for: {', '.join(missing)}"
+                            f"Market data channel partially unavailable ({primary_error.message}); "
+                            f"kept {len(batch.items)} live quote(s) and filled "
+                            f"{len(fallback_items)} missing symbol(s) from Huasheng trade-channel "
+                            "position_fallback."
+                        )
+                    elif fallback_items:
+                        warnings.append(
+                            f"Market data channel unavailable ({primary_error.message}); returned "
+                            f"{len(fallback_items)} quote(s) from Huasheng trade-channel "
+                            "position_fallback."
+                        )
+                    elif still_missing:
+                        warnings.append(
+                            f"Market data channel partially unavailable ({primary_error.message}); "
+                            f"kept {len(batch.items)} live quote(s), missing {len(still_missing)} "
+                            f"symbol(s): {', '.join(still_missing)}."
+                        )
+                    else:
+                        warnings.append(
+                            f"Market data channel partially unavailable ({primary_error.message}); "
+                            f"kept {len(batch.items)} live quote(s)."
+                        )
+                    if fallback_error is not None:
+                        warnings.append(
+                            "Huasheng trade-channel position_fallback unavailable "
+                            f"({fallback_error.message}) for: {', '.join(still_missing)}"
+                        )
+                    elif still_missing:
+                        warnings.append(
+                            f"No held position price available for: {', '.join(still_missing)}"
+                        )
+                elif batch.missing_symbols:
+                    fallback_items = []
+                    fallback_error = None
+                    if position_fallback:
+                        try:
+                            fallback_items, still_missing = (
+                                client.portfolio_service.position_quotes(batch.missing_symbols)
+                            )
+                        except HuashengError as fb_exc:
+                            if (
+                                isinstance(fb_exc, GatewayError)
+                                and fb_exc.subtype == "connect_failed"
+                            ):
+                                raise
+                            fallback_error = fb_exc
+                    items = _merge_quote_items(batch.requested_symbols, batch.items, fallback_items)
+                    degraded = True
+                    if fallback_items:
+                        warnings.append(
+                            f"Live quote unavailable for {len(fallback_items)} symbol(s); filled "
+                            "from Huasheng trade-channel position_fallback."
+                        )
+                    if fallback_error is not None:
+                        warnings.append(
+                            "Huasheng trade-channel position_fallback unavailable "
+                            f"({fallback_error.message}) for: {', '.join(still_missing)}"
+                        )
+                    elif still_missing:
+                        warnings.append(
+                            "No live quote or held position price available for: "
+                            f"{', '.join(still_missing)}"
                         )
                 emit_success(
                     cli_ctx,
@@ -137,6 +261,7 @@ def register_market_commands(app: typer.Typer) -> None:
                     count=len(items),
                     warnings=warnings or None,
                     degraded=degraded,
+                    missing_symbols=still_missing or None,
                 )
         except HuashengError as exc:
             emit_error(cli_ctx, exc, command="quote")
