@@ -108,7 +108,7 @@ Huasheng OpenAPI requires a locally or self-hosted `HSOpenAPIGateway` process:
 
 | # | Route | SDK Method | CLI Command | Mutation (No Retry) | Source | Status |
 |---|---|---|---|---|---|---|
-| 10 | `/trade/TradeEntrust` | `client.orders.place_order(...)` | `huasheng order buy\|sell\|place` | **YES** | Official Docs + SDK v2.3.0 | Covered |
+| 10 | `/trade/TradeEntrust` | `client.orders.place_order(...)` | `huasheng order buy\|sell\|place\|take-profit\|stop-loss\|trailing-stop` | **YES** | Official Docs + SDK v2.3.0 | Covered |
 | 11 | `/trade/TradeCancelEntrust` | `client.orders.cancel_order(...)` | `huasheng order cancel`, `cancel-all` | **YES** | Official Docs + SDK v2.3.0 | Covered |
 | 12 | `/trade/TradeBatchCancelEntrust` | `client.orders.batch_cancel_orders(...)` | `huasheng order batch-cancel` | **YES** | Official Docs + SDK v2.3.0 | Covered |
 | 13 | `/trade/TradeChangeEntrust` | `client.orders.modify_order(...)` | `huasheng order modify` | **YES** | Official Docs + SDK v2.3.0 | Covered |
@@ -193,4 +193,4 @@ Huasheng OpenAPI requires a locally or self-hosted `HSOpenAPIGateway` process:
 |---|---|
 | `MarketService` (`client.market_service`) | Canonical symbol normalization (`00700.HK`, `AAPL.US`, `600519.SH`, `HSI2506.HK`, `MNQ2506`), batch `/hq/BasicQot`, automatic topic subscription (`auto_subscribe=True`), session-aware `mktTmType` mapping, computed `change` and `change_pct`. |
 | `PortfolioService` (`client.portfolio_service`) | Multi-market `portfolio_summary()` pulling funds + holds + FX rates + live quotes to recompute accurate `market_value`, `unrealized_pnl`, and `unrealized_pnl_pct`; auto-paginated `all_open_orders()` and `executions()`. |
-| `TradingService` (`client.trading_service`) | Pre-trade `validate_order()` (halted check, lot-size check, price-deviation check, buying-power / max-sellable check, extended-hours check); signed cross-process `confirm_token` (`preview_order`, `preview_cancel`, `preview_modify`); ergonomic helpers (`buy_limit`, `sell_limit`, `buy_market`, `sell_market`, `place_stop_profit`, `place_stop_loss`, `place_trailing_stop`, `modify_order`, `cancel_order`, `cancel_all_open_orders`, `reconcile_orders`). |
+| `TradingService` (`client.trading_service`) | Pre-trade `validate_order()` via `order_rules.py` (market × order-type × session matrix, conditional exit-only side/trigger-direction/`validDays` 1–100/`condTrackType` checks, iceberg bounds, halted check, lot-size check, price-deviation check, buying-power / max-sellable check, extended-hours check); signed cross-process `confirm_token` (`preview_order`, `preview_cancel`, `preview_modify`); ergonomic helpers (`buy_limit`, `sell_limit`, `buy_market`, `sell_market`, `place_stop_profit`, `place_stop_loss`, `place_trailing_stop`, `modify_order`, `cancel_order`, `cancel_all_open_orders`, `reconcile_orders`). |

@@ -59,7 +59,7 @@ Success and error payloads have distinct structures and write to different strea
 
 ## 3. High-Risk Approval Protocol (`exit 10`)
 
-Every live mutating command (`order buy|sell|place|modify|cancel|batch-cancel|cancel-all`, `algo place|modify|cancel|cancel-sub|action`, `futures place|modify|cancel`, or mutating `raw`) is guarded by a mandatory confirmation gate.
+Every live mutating command (`order buy|sell|place|take-profit|stop-loss|trailing-stop|modify|cancel|batch-cancel|cancel-all`, `algo place|modify|cancel|cancel-sub|action`, `futures place|modify|cancel`, or mutating `raw`) is guarded by a mandatory confirmation gate.
 
 If invoked without `--dry-run`, `--yes`, or a valid `--confirm <TOKEN>`, the CLI sends **zero HTTP requests** to the Gateway and exits `10` with:
 

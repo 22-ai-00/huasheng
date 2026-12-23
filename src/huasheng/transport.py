@@ -30,7 +30,8 @@ from huasheng.errors import (
 )
 from huasheng.pin_store import resolve_runtime_trade_pin
 
-_CODE_RE = re.compile(r"\b(20033|4000[12]|10[01]\d|0000)\b")
+_CODE_RE = re.compile(r"(?<![0-9])(20033|4000[12]|200[12]|9999|10[01]\d|0000)(?![0-9])")
+_LOGIN_OVERTIME_112_RE = re.compile(r"(?:^|[\s:,\[])112(?=$|[\s:,\]\u4e00-\u9fff])")
 
 
 def normalize_route(route: str) -> str:
@@ -67,7 +68,11 @@ def extract_error_code(err_text: str) -> str | None:
     if not err_text:
         return None
     match = _CODE_RE.search(err_text)
-    return match.group(1) if match else None
+    if match:
+        return match.group(1)
+    if _LOGIN_OVERTIME_112_RE.search(err_text):
+        return StatusCode.TRADE_LOGIN_OVERTIME.value
+    return None
 
 
 def map_upstream_error(err_text: str, *, route: str) -> HuashengError:
@@ -91,6 +96,45 @@ def map_upstream_error(err_text: str, *, route: str) -> HuashengError:
             code=code or StatusCode.NOT_LOGGED_IN.value,
             subtype="not_logged_in",
             hint="Run `huasheng auth login` or call `session.trade_login()` first",
+            details={"route": route},
+        )
+
+    if (
+        code in (StatusCode.BIZ_PARAM_ERROR.value, StatusCode.BIZ_PARAM_LIMIT_ERROR.value)
+        or "业务参数错误" in message
+        or "业务参数超过限制" in message
+    ):
+        err_code = code or (
+            StatusCode.BIZ_PARAM_LIMIT_ERROR.value
+            if "业务参数超过限制" in message
+            else StatusCode.BIZ_PARAM_ERROR.value
+        )
+        if route in (
+            Routes.TRADE_ENTRUST,
+            Routes.TRADE_CHANGE_ENTRUST,
+            Routes.TRADE_CANCEL_ENTRUST,
+        ):
+            hint = (
+                "Check order business parameters against Huasheng OpenAPI rules: "
+                "(1) market x entrustType support (run `huasheng order types --market <MKT>`); "
+                "(2) conditional orders 31-36 are stop-profit/stop-loss/trailing-stop exit orders "
+                "requiring side sell/short-close, validDays in 1-100, and valid trigger direction "
+                "vs last price (not multi-day GTC dip-buy orders); "
+                "(3) condTrackType (1=pct, 2=spread) applies only to trailing stops 35/36 "
+                "(never send 3 on placement); "
+                "(4) sessionType domain (0/1 regular vs 3/5/7 conditional); "
+                "(5) price tick, lot size, or iceBergDisplaySize bounds."
+            )
+        else:
+            hint = (
+                "Verify business parameters against Huasheng OpenAPI constraints "
+                "(market, code, side, type, session, range, and limits)."
+            )
+        return ValidationError(
+            message,
+            code=err_code,
+            subtype="business_param_error",
+            hint=hint,
             details={"route": route},
         )
 

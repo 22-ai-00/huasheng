@@ -26,134 +26,34 @@ from huasheng.errors import ValidationError
 from huasheng.models.common import EntrustResult, HuashengModel
 from huasheng.models.orders import BatchCancelResult, CondOrder, DeliverItem, EntrustOrder
 from huasheng.services.market import MarketService, QuoteItem
+from huasheng.services.order_rules import (
+    CONDITIONAL_ENTRUST_TYPES,
+    CONDITIONAL_MARKET_ENTRUST_TYPES,
+    CONDITIONAL_SESSION_TYPES,
+    ICEBERG_ENTRUST_TYPES,
+    MARKET_ENTRUST_TYPES,
+    MAX_COND_VALID_DAYS,
+    ORDER_TYPE_ALIASES,
+    REGULAR_SESSION_TYPES,
+    TRAILING_ENTRUST_TYPES,
+    VALID_COND_TRACK_REQUEST_TYPES,
+    entrust_type_display_name,
+    list_order_types,
+    normalize_cond_track_type,
+    normalize_entrust_type,
+    normalize_session_type,
+    normalize_side,
+    session_display_name,
+    side_display_name,
+    validate_conditional_side,
+    validate_conditional_trigger_vs_quote,
+    validate_market_and_session,
+)
 from huasheng.services.portfolio import PortfolioService, normalize_markets
 from huasheng.symbols import market_to_exchange_type, parse_symbol
 
 DEFAULT_CONFIRM_TTL_SECONDS = 300
 _CONFIRM_KEY_FILENAME = "confirm_hmac.key"
-
-_SIDE_MAP: dict[str, EntrustBs] = {
-    "1": EntrustBs.BUY,
-    "buy": EntrustBs.BUY,
-    "2": EntrustBs.SELL,
-    "sell": EntrustBs.SELL,
-    "3": EntrustBs.SHORT_SELL,
-    "short-open": EntrustBs.SHORT_SELL,
-    "short_open": EntrustBs.SHORT_SELL,
-    "short-sell": EntrustBs.SHORT_SELL,
-    "short_sell": EntrustBs.SHORT_SELL,
-    "4": EntrustBs.SHORT_BUY,
-    "short-close": EntrustBs.SHORT_BUY,
-    "short_close": EntrustBs.SHORT_BUY,
-    "short-buy": EntrustBs.SHORT_BUY,
-    "short_buy": EntrustBs.SHORT_BUY,
-}
-
-ORDER_TYPE_ALIASES: dict[str, EntrustType] = {
-    "auction-limit": EntrustType.AUCTION_LIMIT,
-    "auction_limit": EntrustType.AUCTION_LIMIT,
-    "0": EntrustType.AUCTION_LIMIT,
-    "auction": EntrustType.AUCTION,
-    "1": EntrustType.AUCTION,
-    "enhanced": EntrustType.ENHANCED_LIMIT,
-    "enhanced-limit": EntrustType.ENHANCED_LIMIT,
-    "enhanced_limit": EntrustType.ENHANCED_LIMIT,
-    "2": EntrustType.ENHANCED_LIMIT,
-    "limit": EntrustType.LIMIT,
-    "3": EntrustType.LIMIT,
-    "special": EntrustType.SPECIAL_LIMIT,
-    "special-limit": EntrustType.SPECIAL_LIMIT,
-    "special_limit": EntrustType.SPECIAL_LIMIT,
-    "4": EntrustType.SPECIAL_LIMIT,
-    "market": EntrustType.MARKET,
-    "5": EntrustType.MARKET,
-    "dark": EntrustType.DARK,
-    "6": EntrustType.DARK,
-    "odd": EntrustType.ODD_LOT,
-    "odd-lot": EntrustType.ODD_LOT,
-    "odd_lot": EntrustType.ODD_LOT,
-    "7": EntrustType.ODD_LOT,
-    "iceberg": EntrustType.ICEBERG_LIMIT,
-    "iceberg-limit": EntrustType.ICEBERG_LIMIT,
-    "iceberg_limit": EntrustType.ICEBERG_LIMIT,
-    "9": EntrustType.ICEBERG_LIMIT,
-    "hidden": EntrustType.HIDE_LIMIT,
-    "hide-limit": EntrustType.HIDE_LIMIT,
-    "hide_limit": EntrustType.HIDE_LIMIT,
-    "11": EntrustType.HIDE_LIMIT,
-    "31": EntrustType.COND_STOP_PROFIT_POINT,
-    "32": EntrustType.COND_STOP_PROFIT_MARKET,
-    "33": EntrustType.COND_STOP_LOSS_POINT,
-    "34": EntrustType.COND_STOP_LOSS_MARKET,
-    "35": EntrustType.COND_TRACK_STOP_LOSS_POINT,
-    "36": EntrustType.COND_TRACK_STOP_LOSS_MARKET,
-}
-
-CONDITIONAL_ENTRUST_TYPES: frozenset[str] = frozenset(
-    {
-        EntrustType.COND_STOP_PROFIT_POINT.value,
-        EntrustType.COND_STOP_PROFIT_MARKET.value,
-        EntrustType.COND_STOP_LOSS_POINT.value,
-        EntrustType.COND_STOP_LOSS_MARKET.value,
-        EntrustType.COND_TRACK_STOP_LOSS_POINT.value,
-        EntrustType.COND_TRACK_STOP_LOSS_MARKET.value,
-    }
-)
-
-MARKET_ENTRUST_TYPES: frozenset[str] = frozenset(
-    {
-        EntrustType.MARKET.value,
-        EntrustType.COND_STOP_PROFIT_MARKET.value,
-        EntrustType.COND_STOP_LOSS_MARKET.value,
-        EntrustType.COND_TRACK_STOP_LOSS_MARKET.value,
-    }
-)
-
-REGULAR_SESSION_TYPES: frozenset[str] = frozenset(
-    {
-        SessionType.GENERAL_ORDER_NO.value,
-        SessionType.GENERAL_ORDER_YES.value,
-    }
-)
-
-CONDITIONAL_SESSION_TYPES: frozenset[str] = frozenset(
-    {
-        SessionType.COND_ORDER_DEFAULT.value,
-        SessionType.COND_ORDER_HK_DEFAULT_HIDDEN.value,
-        SessionType.COND_ORDER_US_DEFAULT_BEFOREAFTER.value,
-    }
-)
-
-
-def normalize_side(side: str | EntrustBs) -> str:
-    """Normalize buy/sell/short-open/short-close into Huasheng `entrustBs` code."""
-    if isinstance(side, EntrustBs):
-        return side.value
-    cleaned = str(side).strip().lower()
-    if cleaned in _SIDE_MAP:
-        return _SIDE_MAP[cleaned].value
-    raise ValidationError(
-        f"Unsupported order side '{side}'",
-        code="INVALID_SIDE",
-        hint="Use buy, sell, short-open, or short-close (or 1/2/3/4)",
-    )
-
-
-def normalize_entrust_type(entrust_type: str | EntrustType) -> str:
-    """Normalize order type name or code into Huasheng `entrustType` code."""
-    if isinstance(entrust_type, EntrustType):
-        return entrust_type.value
-    cleaned = str(entrust_type).strip().lower()
-    if cleaned in ORDER_TYPE_ALIASES:
-        return ORDER_TYPE_ALIASES[cleaned].value
-    raise ValidationError(
-        f"Unsupported entrust_type '{entrust_type}'",
-        code="INVALID_ENTRUST_TYPE",
-        hint=(
-            "Use limit, market, enhanced, auction, auction-limit, special, "
-            "dark, odd, iceberg, hidden, or codes 0-11/31-36"
-        ),
-    )
 
 
 def normalize_price_str(price: str | float | Decimal | None) -> str:
@@ -289,10 +189,17 @@ class OrderValidationResult(HuashengModel):
     market: str
     exchange_type: str
     side: str
+    side_name: str | None = None
     entrust_type: str
+    entrust_type_name: str | None = None
     quantity: int
     price: str
     session_type: str
+    session_name: str | None = None
+    iceberg_display_size: int | None = None
+    cond_value: str | None = None
+    cond_track_type: str | None = None
+    valid_days: int | None = None
     estimated_value: float | None = None
     last_price: float | None = None
     lot_size: int | None = None
@@ -488,38 +395,38 @@ class TradingService:
         )
 
         is_conditional = etype in CONDITIONAL_ENTRUST_TYPES
+        is_trailing = etype in TRAILING_ENTRUST_TYPES
+        is_cond_market = etype in CONDITIONAL_MARKET_ENTRUST_TYPES
         is_market = etype in MARKET_ENTRUST_TYPES
+        is_iceberg = etype in ICEBERG_ENTRUST_TYPES
 
-        if session_type is None or str(session_type).strip() == "":
-            eff_session = (
-                SessionType.COND_ORDER_DEFAULT.value
-                if is_conditional
-                else SessionType.GENERAL_ORDER_NO.value
-            )
-        else:
-            eff_session = str(session_type).strip()
-
-        if is_conditional:
-            if eff_session not in CONDITIONAL_SESSION_TYPES:
-                raise ValidationError(
-                    f"Conditional order type '{etype}' requires session_type in "
-                    f"{sorted(CONDITIONAL_SESSION_TYPES)}, got '{eff_session}'",
-                    code="INVALID_SESSION_TYPE",
-                    hint="Use session_type 3, 5, or 7 for conditional orders",
-                )
-        else:
-            if eff_session not in REGULAR_SESSION_TYPES:
-                raise ValidationError(
-                    f"Regular order type '{etype}' requires session_type in "
-                    f"{sorted(REGULAR_SESSION_TYPES)}, got '{eff_session}'",
-                    code="INVALID_SESSION_TYPE",
-                    hint="Use session_type 0 (regular) or 1 (extended hours)",
-                )
+        eff_session = normalize_session_type(session_type, is_conditional=is_conditional)
+        static_warnings = validate_market_and_session(resolved, etype, eff_session)
+        validate_conditional_side(etype, side_code, resolved.market)
 
         price_dec: Decimal | None = None
         if is_market:
             raw_p = "" if price is None else str(price).strip()
-            if raw_p in ("", "0", "0.0"):
+            if is_cond_market:
+                if raw_p not in ("", "0", "0.0"):
+                    p_check = validate_decimal_value(
+                        raw_p,
+                        field_name="Conditional market order price",
+                        code="INVALID_PRICE",
+                        allow_zero=True,
+                    )
+                    if p_check != 0:
+                        raise ValidationError(
+                            f"Conditional market order '{entrust_type_display_name(etype)}' "
+                            f"({etype}) must not specify a non-zero limit price (got '{raw_p}')",
+                            code="PRICE_NOT_ALLOWED_FOR_MARKET_ORDER",
+                            hint=(
+                                "Omit --price for market conditional orders (32/34/36), or use "
+                                "a conditional limit order (31/33/35)."
+                            ),
+                        )
+                wire_price = ""
+            elif raw_p in ("", "0", "0.0"):
                 wire_price = "0" if raw_p in ("0", "0.0") else ""
             else:
                 price_dec = validate_decimal_value(
@@ -529,10 +436,16 @@ class TradingService:
                     allow_zero=True,
                 )
                 wire_price = "0" if price_dec == 0 else raw_p
+                if price_dec > 0:
+                    static_warnings.append(
+                        f"Market order '{entrust_type_display_name(etype)}' ({etype}) received "
+                        f"price '{raw_p}'; market orders typically omit price."
+                    )
         else:
             if price is None or str(price).strip() == "":
                 raise ValidationError(
-                    f"Limit/point order type '{etype}' requires a positive price",
+                    f"Limit/point order type '{entrust_type_display_name(etype)}' ({etype}) "
+                    "requires a positive price",
                     code="MISSING_PRICE",
                 )
             raw_p = str(price).strip()
@@ -544,46 +457,143 @@ class TradingService:
             )
             wire_price = raw_p
 
+        has_iceberg = iceberg_display_size is not None and str(iceberg_display_size).strip() != ""
         norm_iceberg: int | None = None
-        if iceberg_display_size is not None and str(iceberg_display_size).strip() != "":
+        if is_iceberg:
+            if not has_iceberg:
+                raise ValidationError(
+                    f"Iceberg order type '{entrust_type_display_name(etype)}' ({etype}) "
+                    "requires iceberg_display_size (0 < size <= quantity)",
+                    code="MISSING_ICEBERG_SIZE",
+                    hint="Pass --iceberg-size between 1 and --qty.",
+                )
             norm_iceberg = validate_positive_int(
                 iceberg_display_size,
                 field_name="iceberg_display_size",
                 code="INVALID_ICEBERG_SIZE",
             )
+            if norm_iceberg > qty_int:
+                raise ValidationError(
+                    f"iceberg_display_size ({norm_iceberg}) cannot exceed order quantity "
+                    f"({qty_int})",
+                    code="INVALID_ICEBERG_SIZE",
+                    hint=f"Set --iceberg-size between 1 and {qty_int}.",
+                )
+        elif has_iceberg:
+            raise ValidationError(
+                f"iceberg_display_size is only allowed on iceberg orders (8/9), "
+                f"not '{entrust_type_display_name(etype)}' ({etype})",
+                code="UNEXPECTED_ICEBERG_SIZE",
+                hint="Remove --iceberg-size or use --type iceberg-limit (9).",
+            )
+
+        has_cond_track = cond_track_type is not None and str(cond_track_type).strip() != ""
+        has_cond_value = cond_value is not None and str(cond_value).strip() != ""
+        has_valid_days = valid_days is not None and str(valid_days).strip() != ""
+
+        if not is_conditional and (has_cond_track or has_cond_value or has_valid_days):
+            bad_fields = [
+                name
+                for name, present in (
+                    ("cond_track_type", has_cond_track),
+                    ("cond_value", has_cond_value),
+                    ("valid_days", has_valid_days),
+                )
+                if present
+            ]
+            raise ValidationError(
+                f"Regular order type '{entrust_type_display_name(etype)}' ({etype}) does not "
+                f"accept conditional parameters: {', '.join(bad_fields)}",
+                code="CONDITIONAL_PARAM_ON_REGULAR_ORDER",
+                hint=(
+                    "Regular orders (0-11) on Huasheng OpenAPI are Day-only (no GTC/validDays). "
+                    "Use conditional exit orders (31-36) via `huasheng order take-profit`, "
+                    "`order stop-loss`, or `order trailing-stop` for multi-day monitoring."
+                ),
+            )
 
         norm_track: str | None = None
-        if cond_track_type is not None and str(cond_track_type).strip() != "":
-            norm_track = str(cond_track_type).strip()
-            if norm_track not in {c.value for c in CondTrackType}:
-                raise ValidationError(
-                    f"Invalid cond_track_type '{cond_track_type}'",
-                    code="INVALID_COND_TRACK_TYPE",
-                    hint="Use 1 (percentage), 2 (price), or 3 (fix price)",
-                )
-
         norm_cond_value: str | None = None
-        if cond_value is not None and str(cond_value).strip() != "":
-            cv_dec = validate_decimal_value(
+        cond_val_dec: Decimal | None = None
+        norm_valid_days: int | None = None
+
+        if is_conditional:
+            if not has_cond_value:
+                raise ValidationError(
+                    f"Conditional order type '{entrust_type_display_name(etype)}' ({etype}) "
+                    "requires cond_value",
+                    code="MISSING_COND_VALUE",
+                    hint="Pass --cond-value (or --trigger / --value) as a positive number.",
+                )
+            assert cond_value is not None
+            cond_val_dec = validate_decimal_value(
                 cond_value,
                 field_name="cond_value",
                 code="INVALID_COND_VALUE",
                 allow_zero=False,
             )
-            norm_cond_value = _normalize_price_str(cv_dec)
-        elif is_conditional:
-            raise ValidationError(
-                f"Conditional order type '{etype}' requires cond_value",
-                code="MISSING_COND_VALUE",
-            )
+            norm_cond_value = _normalize_price_str(cond_val_dec)
 
-        norm_valid_days: int | None = None
-        if valid_days is not None and str(valid_days).strip() != "":
+            if not has_valid_days:
+                raise ValidationError(
+                    f"Conditional order type '{entrust_type_display_name(etype)}' ({etype}) "
+                    f"requires valid_days (1-{MAX_COND_VALID_DAYS})",
+                    code="MISSING_VALID_DAYS",
+                    hint=f"Pass --valid-days between 1 and {MAX_COND_VALID_DAYS} calendar days.",
+                )
             norm_valid_days = validate_positive_int(
                 valid_days,
                 field_name="valid_days",
                 code="INVALID_VALID_DAYS",
             )
+            if norm_valid_days > MAX_COND_VALID_DAYS:
+                raise ValidationError(
+                    f"valid_days ({norm_valid_days}) exceeds maximum allowed "
+                    f"{MAX_COND_VALID_DAYS} calendar days",
+                    code="INVALID_VALID_DAYS",
+                    hint=f"Set --valid-days between 1 and {MAX_COND_VALID_DAYS}.",
+                )
+
+            if is_trailing:
+                if not has_cond_track:
+                    raise ValidationError(
+                        f"Trailing stop order '{entrust_type_display_name(etype)}' ({etype}) "
+                        "requires cond_track_type (1=pct or 2=spread)",
+                        code="MISSING_COND_TRACK_TYPE",
+                        hint="Pass --cond-track 1 (pct) or 2 (spread).",
+                    )
+                assert cond_track_type is not None
+                norm_track = normalize_cond_track_type(cond_track_type)
+                if norm_track not in VALID_COND_TRACK_REQUEST_TYPES:
+                    raise ValidationError(
+                        f"Trailing stop order '{entrust_type_display_name(etype)}' ({etype}) "
+                        f"does not accept cond_track_type='{norm_track}' (FIX_PRICE)",
+                        code="INVALID_COND_TRACK_TYPE",
+                        hint=(
+                            "Value 3 (FIX_PRICE) is query-response-only. "
+                            "Use 1/pct (percentage) or 2/spread (price spread) on 35/36."
+                        ),
+                    )
+                if norm_track == CondTrackType.PERCENTAGE.value and cond_val_dec >= Decimal("100"):
+                    raise ValidationError(
+                        f"Trailing stop percentage cond_value ({cond_val_dec}) must be "
+                        "strictly between 0 and 100",
+                        code="INVALID_COND_VALUE",
+                        hint="For example, pass 5 for a 5% trailing pullback.",
+                    )
+            elif has_cond_track:
+                assert cond_track_type is not None
+                raw_track_norm = normalize_cond_track_type(cond_track_type)
+                raise ValidationError(
+                    f"cond_track_type ('{raw_track_norm}') is only valid for trailing stop "
+                    f"orders (35/36), not '{entrust_type_display_name(etype)}' ({etype})",
+                    code="UNEXPECTED_COND_TRACK_TYPE",
+                    hint=(
+                        "Remove --cond-track for stop-profit/stop-loss orders (31-34). "
+                        "Note: value 3 (FIX_PRICE) is query-response-only and never valid "
+                        "on placement; trailing stops (35/36) only accept 1 (pct) or 2 (spread)."
+                    ),
+                )
 
         confirm_params: dict[str, Any] = {
             "exchange_type": resolved.exchange_type,
@@ -616,7 +626,9 @@ class TradingService:
             "iceberg_display_size": norm_iceberg,
             "cond_track_type": norm_track,
             "cond_value": str(cond_value).strip() if cond_value is not None else None,
+            "cond_val_dec": cond_val_dec,
             "valid_days": norm_valid_days,
+            "static_warnings": static_warnings,
             "confirm_params": confirm_params,
         }
 
@@ -658,9 +670,11 @@ class TradingService:
         wire_price: str = norm["wire_price"]
         price_dec: Decimal | None = norm["price_dec"]
         eff_session: str = norm["eff_session"]
+        is_conditional: bool = norm["is_conditional"]
         is_market: bool = norm["is_market"]
+        cond_val_dec: Decimal | None = norm["cond_val_dec"]
 
-        warnings: list[str] = []
+        warnings: list[str] = list(norm["static_warnings"])
         quote: QuoteItem | None = None
 
         if check_quote:
@@ -710,8 +724,27 @@ class TradingService:
                         },
                     )
 
-            # Price deviation validation (non-market orders only)
-            if not is_market and price_dec is not None and not allow_price_deviation:
+            # Price / conditional trigger validation
+            max_pct = (
+                self._config.max_price_deviation_pct
+                if max_price_deviation_pct is None
+                else float(max_price_deviation_pct)
+            )
+            if is_conditional and cond_val_dec is not None:
+                warnings.extend(
+                    validate_conditional_trigger_vs_quote(
+                        symbol=resolved.canonical,
+                        etype=etype,
+                        side_code=side_code,
+                        cond_val_dec=cond_val_dec,
+                        price_dec=price_dec,
+                        cond_track_type=norm["cond_track_type"],
+                        last_price=quote.last_price,
+                        max_price_deviation_pct=max_pct,
+                        allow_price_deviation=allow_price_deviation,
+                    )
+                )
+            elif not is_market and price_dec is not None and not allow_price_deviation:
                 if quote.last_price <= 0:
                     warnings.append(
                         f"Last price is {quote.last_price} (<= 0) for {resolved.canonical}; "
@@ -719,11 +752,6 @@ class TradingService:
                     )
                 else:
                     dev_pct = abs(float(price_dec) - quote.last_price) / quote.last_price * 100.0
-                    max_pct = (
-                        self._config.max_price_deviation_pct
-                        if max_price_deviation_pct is None
-                        else float(max_price_deviation_pct)
-                    )
                     if dev_pct > max_pct:
                         raise ValidationError(
                             f"Order price {wire_price} deviates {dev_pct:.2f}% from last price "
@@ -763,16 +791,28 @@ class TradingService:
         # Buying power / max sellable check
         max_avail: float | None = None
         if check_buying_power:
-            asset_price = (
-                wire_price
-                if not is_market
-                else (str(quote.last_price) if quote is not None and quote.last_price > 0 else "0")
+            if not is_market:
+                asset_price = wire_price
+            elif quote is not None and quote.last_price > 0:
+                asset_price = str(quote.last_price)
+            elif is_conditional and etype in (
+                EntrustType.COND_STOP_PROFIT_MARKET.value,
+                EntrustType.COND_STOP_LOSS_MARKET.value,
+            ) and norm["cond_value"] is not None:
+                asset_price = str(norm["cond_value"])
+            else:
+                asset_price = "0"
+
+            asset_etype = (
+                (EntrustType.MARKET.value if is_market else EntrustType.LIMIT.value)
+                if is_conditional
+                else etype
             )
             max_asset = self._orders.query_max_available_asset(
                 resolved.exchange_type,
                 resolved.wire_code,
                 asset_price,
-                etype,
+                asset_etype,
             )
             extra = max_asset.model_extra or {}
             if side_code == EntrustBs.BUY.value:
@@ -808,20 +848,7 @@ class TradingService:
                         },
                     )
             elif side_code == EntrustBs.SHORT_SELL.value:
-                max_avail = _to_float_opt(max_asset.short_open_available)
-                if max_avail is not None and qty_int > max_avail:
-                    raise ValidationError(
-                        f"Insufficient short-sell capacity for {resolved.canonical}: "
-                        f"requested {qty_int}, max available {max_avail:g}",
-                        code="INSUFFICIENT_SHORT_POWER",
-                        subtype="insufficient_short_power",
-                        details={
-                            "symbol": resolved.canonical,
-                            "requested": qty_int,
-                            "max_available": max_avail,
-                        },
-                    )
-            elif side_code == EntrustBs.SHORT_BUY.value:
+                # Official Huasheng OpenAPI: '3' = 空头平仓 (short close / buy-to-cover)
                 max_avail = _to_float_opt(max_asset.short_close_available)
                 if max_avail is not None and qty_int > max_avail:
                     raise ValidationError(
@@ -829,6 +856,21 @@ class TradingService:
                         f"requested {qty_int}, max available {max_avail:g}",
                         code="INSUFFICIENT_SHORT_CLOSE",
                         subtype="insufficient_short_close",
+                        details={
+                            "symbol": resolved.canonical,
+                            "requested": qty_int,
+                            "max_available": max_avail,
+                        },
+                    )
+            elif side_code == EntrustBs.SHORT_BUY.value:
+                # Official Huasheng OpenAPI: '4' = 空头开仓 (short open / sell-short)
+                max_avail = _to_float_opt(max_asset.short_open_available)
+                if max_avail is not None and qty_int > max_avail:
+                    raise ValidationError(
+                        f"Insufficient short-sell capacity for {resolved.canonical}: "
+                        f"requested {qty_int}, max available {max_avail:g}",
+                        code="INSUFFICIENT_SHORT_POWER",
+                        subtype="insufficient_short_power",
                         details={
                             "symbol": resolved.canonical,
                             "requested": qty_int,
@@ -867,10 +909,17 @@ class TradingService:
             market=resolved.market,
             exchange_type=resolved.exchange_type,
             side=side_code,
+            side_name=side_display_name(side_code),
             entrust_type=etype,
+            entrust_type_name=entrust_type_display_name(etype),
             quantity=qty_int,
             price=wire_price,
             session_type=eff_session,
+            session_name=session_display_name(eff_session),
+            iceberg_display_size=norm["iceberg_display_size"],
+            cond_value=norm["cond_value"],
+            cond_track_type=norm["cond_track_type"],
+            valid_days=norm["valid_days"],
             estimated_value=est_val,
             last_price=quote.last_price if quote is not None else None,
             lot_size=quote.lot_size if quote is not None else None,
@@ -987,6 +1036,11 @@ class TradingService:
         )
 
         etype = normalize_entrust_type(entrust_type) if entrust_type is not None else None
+        has_cond_track = cond_track_type is not None and str(cond_track_type).strip() != ""
+        has_cond_value = cond_value is not None and str(cond_value).strip() != ""
+        has_valid_days = valid_days is not None and str(valid_days).strip() != ""
+        has_session = session_type is not None and str(session_type).strip() != ""
+
         confirm_params: dict[str, Any] = {
             "order_id": order_id.strip(),
             "exchange_type": resolved.exchange_type,
@@ -999,25 +1053,74 @@ class TradingService:
             "stock_code": resolved.wire_code,
             "entrust_amount": qty_int,
         }
-        if price is not None:
-            price_dec = validate_decimal_value(
-                price,
-                field_name="Order price",
-                code="INVALID_PRICE",
-                allow_zero=False,
+
+        if etype is None:
+            raw_session_lower = str(session_type).strip().lower() if has_session else ""
+            is_cond_session = raw_session_lower in (
+                "3",
+                "5",
+                "7",
+                "dark",
+                "hk-dark",
+                "hk_dark",
+                "regular-dark",
+                "regular_dark",
             )
-            confirm_params["entrust_price"] = _normalize_price_str(price_dec)
-            wire_kwargs["entrust_price"] = str(price).strip()
-        if etype is not None:
-            confirm_params["entrust_type"] = etype
-            wire_kwargs["entrust_type"] = etype
-        if session_type is not None and str(session_type).strip() != "":
-            confirm_params["session_type"] = str(session_type).strip()
-            wire_kwargs["session_type"] = str(session_type).strip()
-        if cond_track_type is not None and str(cond_track_type).strip() != "":
-            confirm_params["cond_track_type"] = str(cond_track_type).strip()
-            wire_kwargs["cond_track_type"] = str(cond_track_type).strip()
-        if cond_value is not None:
+            if has_cond_track or has_cond_value or has_valid_days or is_cond_session:
+                raise ValidationError(
+                    "Modifying a conditional order requires entrust_type matching the "
+                    "original conditional order type (31-36)",
+                    code="MISSING_ENTRUST_TYPE",
+                    hint=(
+                        "Pass --type matching the original conditional order "
+                        "(e.g. take-profit-limit/31, stop-loss-limit/33, "
+                        "trailing-stop-limit/35)."
+                    ),
+                )
+            if has_session:
+                eff_session = normalize_session_type(session_type, is_conditional=False)
+                confirm_params["session_type"] = eff_session
+                wire_kwargs["session_type"] = eff_session
+            if price is not None:
+                price_dec = validate_decimal_value(
+                    price,
+                    field_name="Order price",
+                    code="INVALID_PRICE",
+                    allow_zero=False,
+                )
+                confirm_params["entrust_price"] = _normalize_price_str(price_dec)
+                wire_kwargs["entrust_price"] = str(price).strip()
+            return confirm_params, wire_kwargs
+
+        is_conditional = etype in CONDITIONAL_ENTRUST_TYPES
+        is_trailing = etype in TRAILING_ENTRUST_TYPES
+        is_cond_market = etype in CONDITIONAL_MARKET_ENTRUST_TYPES
+
+        if has_session:
+            eff_session = normalize_session_type(session_type, is_conditional=is_conditional)
+            validate_market_and_session(resolved, etype, eff_session)
+            confirm_params["session_type"] = eff_session
+            wire_kwargs["session_type"] = eff_session
+        else:
+            default_session = (
+                SessionType.COND_ORDER_DEFAULT.value
+                if is_conditional
+                else SessionType.GENERAL_ORDER_NO.value
+            )
+            validate_market_and_session(resolved, etype, default_session)
+
+        confirm_params["entrust_type"] = etype
+        wire_kwargs["entrust_type"] = etype
+
+        if is_conditional:
+            if not has_cond_value:
+                raise ValidationError(
+                    f"Modifying conditional order '{entrust_type_display_name(etype)}' ({etype}) "
+                    "requires cond_value",
+                    code="MISSING_COND_VALUE",
+                    hint="Pass --cond-value as a positive trigger price/pct/spread.",
+                )
+            assert cond_value is not None
             cv_dec = validate_decimal_value(
                 cond_value,
                 field_name="cond_value",
@@ -1026,14 +1129,107 @@ class TradingService:
             )
             confirm_params["cond_value"] = _normalize_price_str(cv_dec)
             wire_kwargs["cond_value"] = str(cond_value).strip()
-        if valid_days is not None:
-            vd_int = validate_positive_int(
-                valid_days,
-                field_name="valid_days",
-                code="INVALID_VALID_DAYS",
-            )
-            confirm_params["valid_days"] = str(vd_int)
-            wire_kwargs["valid_days"] = vd_int
+
+            if has_valid_days:
+                vd_int = validate_positive_int(
+                    valid_days,
+                    field_name="valid_days",
+                    code="INVALID_VALID_DAYS",
+                )
+                if vd_int > MAX_COND_VALID_DAYS:
+                    raise ValidationError(
+                        f"valid_days ({vd_int}) exceeds maximum allowed "
+                        f"{MAX_COND_VALID_DAYS} calendar days",
+                        code="INVALID_VALID_DAYS",
+                        hint=f"Set --valid-days between 1 and {MAX_COND_VALID_DAYS}.",
+                    )
+                confirm_params["valid_days"] = str(vd_int)
+                wire_kwargs["valid_days"] = vd_int
+
+            if is_trailing:
+                if not has_cond_track:
+                    raise ValidationError(
+                        f"Modifying trailing stop order '{entrust_type_display_name(etype)}' "
+                        f"({etype}) requires cond_track_type (1=pct or 2=spread)",
+                        code="MISSING_COND_TRACK_TYPE",
+                        hint="Pass --cond-track 1 (pct) or 2 (spread).",
+                    )
+                assert cond_track_type is not None
+                norm_track = normalize_cond_track_type(cond_track_type)
+                if norm_track not in VALID_COND_TRACK_REQUEST_TYPES:
+                    raise ValidationError(
+                        f"Trailing stop order '{entrust_type_display_name(etype)}' ({etype}) "
+                        f"does not accept cond_track_type='{norm_track}' (FIX_PRICE)",
+                        code="INVALID_COND_TRACK_TYPE",
+                        hint="Use 1/pct (percentage) or 2/spread (price spread) on 35/36.",
+                    )
+                if norm_track == CondTrackType.PERCENTAGE.value and cv_dec >= Decimal("100"):
+                    raise ValidationError(
+                        f"Trailing stop percentage cond_value ({cv_dec}) must be "
+                        "strictly between 0 and 100",
+                        code="INVALID_COND_VALUE",
+                    )
+                confirm_params["cond_track_type"] = norm_track
+                wire_kwargs["cond_track_type"] = norm_track
+            elif has_cond_track:
+                assert cond_track_type is not None
+                raw_track_norm = normalize_cond_track_type(cond_track_type)
+                raise ValidationError(
+                    f"cond_track_type ('{raw_track_norm}') is only valid for trailing stop "
+                    f"orders (35/36), not '{entrust_type_display_name(etype)}' ({etype})",
+                    code="UNEXPECTED_COND_TRACK_TYPE",
+                    hint="Remove --cond-track when modifying stop-profit/stop-loss orders (31-34).",
+                )
+
+            if is_cond_market:
+                if price is not None and str(price).strip() not in ("", "0", "0.0"):
+                    p_check = validate_decimal_value(
+                        price,
+                        field_name="Conditional market order price",
+                        code="INVALID_PRICE",
+                        allow_zero=True,
+                    )
+                    if p_check != 0:
+                        raise ValidationError(
+                            f"Conditional market order '{entrust_type_display_name(etype)}' "
+                            f"({etype}) must not specify a non-zero limit price",
+                            code="PRICE_NOT_ALLOWED_FOR_MARKET_ORDER",
+                            hint=(
+                                "Omit --price when modifying market conditional orders "
+                                "(32/34/36)."
+                            ),
+                        )
+            else:
+                if price is None or str(price).strip() == "":
+                    raise ValidationError(
+                        f"Modifying conditional limit order '{entrust_type_display_name(etype)}' "
+                        f"({etype}) requires a positive price",
+                        code="MISSING_PRICE",
+                    )
+                price_dec = validate_decimal_value(
+                    price,
+                    field_name="Order price",
+                    code="INVALID_PRICE",
+                    allow_zero=False,
+                )
+                confirm_params["entrust_price"] = _normalize_price_str(price_dec)
+                wire_kwargs["entrust_price"] = str(price).strip()
+        else:
+            if has_cond_track or has_cond_value or has_valid_days:
+                raise ValidationError(
+                    f"Regular order type '{entrust_type_display_name(etype)}' ({etype}) does not "
+                    "accept conditional parameters (cond_value, cond_track_type, valid_days)",
+                    code="CONDITIONAL_PARAM_ON_REGULAR_ORDER",
+                )
+            if price is not None:
+                price_dec = validate_decimal_value(
+                    price,
+                    field_name="Order price",
+                    code="INVALID_PRICE",
+                    allow_zero=False,
+                )
+                confirm_params["entrust_price"] = _normalize_price_str(price_dec)
+                wire_kwargs["entrust_price"] = str(price).strip()
 
         return confirm_params, wire_kwargs
 
@@ -1324,15 +1520,16 @@ class TradingService:
         limit_price: str | float | Decimal | None = None,
         side: str | EntrustBs = EntrustBs.SELL,
         session_type: str | SessionType = SessionType.COND_ORDER_DEFAULT,
-        cond_track_type: str | CondTrackType = CondTrackType.PRICE,
-        valid_days: int | None = None,
+        cond_track_type: str | CondTrackType | None = None,
+        valid_days: int = 1,
         allow_price_deviation: bool = True,
         check_buying_power: bool = True,
         check_quote: bool = True,
         dry_run: bool = False,
         confirm_token: str | None = None,
+        action: str = "order.place",
     ) -> EntrustResult | MutationPreview:
-        """Place (or preview) a conditional take-profit order."""
+        """Place (or preview) a conditional take-profit exit order (31/32)."""
         etype = (
             EntrustType.COND_STOP_PROFIT_POINT
             if limit_price is not None
@@ -1353,6 +1550,7 @@ class TradingService:
             check_quote=check_quote,
             dry_run=dry_run,
             confirm_token=confirm_token,
+            action=action,
         )
 
     def place_stop_loss(
@@ -1364,15 +1562,16 @@ class TradingService:
         limit_price: str | float | Decimal | None = None,
         side: str | EntrustBs = EntrustBs.SELL,
         session_type: str | SessionType = SessionType.COND_ORDER_DEFAULT,
-        cond_track_type: str | CondTrackType = CondTrackType.PRICE,
-        valid_days: int | None = None,
+        cond_track_type: str | CondTrackType | None = None,
+        valid_days: int = 1,
         allow_price_deviation: bool = True,
         check_buying_power: bool = True,
         check_quote: bool = True,
         dry_run: bool = False,
         confirm_token: str | None = None,
+        action: str = "order.place",
     ) -> EntrustResult | MutationPreview:
-        """Place (or preview) a conditional stop-loss order."""
+        """Place (or preview) a conditional stop-loss exit order (33/34)."""
         etype = (
             EntrustType.COND_STOP_LOSS_POINT
             if limit_price is not None
@@ -1393,6 +1592,7 @@ class TradingService:
             check_quote=check_quote,
             dry_run=dry_run,
             confirm_token=confirm_token,
+            action=action,
         )
 
     def place_trailing_stop(
@@ -1405,14 +1605,15 @@ class TradingService:
         limit_price: str | float | Decimal | None = None,
         side: str | EntrustBs = EntrustBs.SELL,
         session_type: str | SessionType = SessionType.COND_ORDER_DEFAULT,
-        valid_days: int | None = None,
+        valid_days: int = 1,
         allow_price_deviation: bool = True,
         check_buying_power: bool = True,
         check_quote: bool = True,
         dry_run: bool = False,
         confirm_token: str | None = None,
+        action: str = "order.place",
     ) -> EntrustResult | MutationPreview:
-        """Place (or preview) a conditional trailing stop-loss order."""
+        """Place (or preview) a conditional trailing stop-loss exit order (35/36)."""
         etype = (
             EntrustType.COND_TRACK_STOP_LOSS_POINT
             if limit_price is not None
@@ -1433,6 +1634,7 @@ class TradingService:
             check_quote=check_quote,
             dry_run=dry_run,
             confirm_token=confirm_token,
+            action=action,
         )
 
     def modify_order(
@@ -1592,6 +1794,7 @@ class TradingService:
         if order_id is not None:
             orders = [o for o in orders if o.entrust_id == order_id]
             deliveries = [d for d in deliveries if d.entrust_id == order_id]
+            conds = [c for c in conds if c.cond_order_id == order_id]
         return ReconcileResult(
             market=mkt,
             exchange_type=ex,
@@ -1614,8 +1817,11 @@ __all__ = [
     "ReconcileResult",
     "TradingService",
     "canonical_confirm_json",
+    "list_order_types",
+    "normalize_cond_track_type",
     "normalize_entrust_type",
     "normalize_price_str",
+    "normalize_session_type",
     "normalize_side",
     "validate_decimal_value",
     "validate_positive_int",
